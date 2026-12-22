@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+
+# Local environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# SQLite runtime database & staged uploads
+*.db
+*.db-wal
+*.db-shm
+uploads/*
+!uploads/.gitkeep
+backups/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

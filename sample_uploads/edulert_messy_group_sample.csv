@@ -1,0 +1,13 @@
+class,school,district,subject,chapter,score,out_of
+Grade 7,SCH-DEMO-A,West Block,Mathematics,Fractions & Decimals,16,50
+Grade 7,SCH-DEMO-A,West Block,Mathematics,Fractions & Decimals,16,50
+Grade 7,SCH-DEMO-A,West Block,Mathematics,Fractions & Decimals,21,50
+Grade 7,SCH-DEMO-A,West Block,Mathematics,Fractions & Decimals,absent,50
+Grade 7,SCH-DEMO-A,West Block,Mathematics,Fractions & Decimals,58,50
+Grade 7,SCH-DEMO-A,West Block,Science,Chemical Reactions,42,100
+Grade 7,SCH-DEMO-A,West Block,Science,Chemical Reactions,38,100
+Grade 7,SCH-DEMO-A,West Block,Science,Chemical Reactions,31,100
+Grade 7,SCH-DEMO-A,West Block,Science,Chemical Reactions,46,100
+Grade 8,SCH-DEMO-B,East Block,English,Reading Comprehension,,100
+Grade 8,SCH-DEMO-B,East Block,English,Reading Comprehension,64,100
+Grade 8,SCH-DEMO-B,East Block,English,Reading Comprehension,71,100

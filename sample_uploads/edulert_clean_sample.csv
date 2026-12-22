@@ -1,0 +1,13 @@
+student_id,grade,school_id,region,subject,topic,assessment_name,assessment_date,marks_obtained,max_marks,gender
+DEM-001,Grade 7,SCH-D1,North Zone,Mathematics,Linear Equations,Term 1,2026-07-15,22,50,Female
+DEM-001,Grade 7,SCH-D1,North Zone,Mathematics,Linear Equations,Term 2,2026-10-15,18,50,Female
+DEM-001,Grade 7,SCH-D1,North Zone,Science,Force & Motion,Term 1,2026-07-20,38,50,Female
+DEM-001,Grade 7,SCH-D1,North Zone,Science,Force & Motion,Term 2,2026-10-20,41,50,Female
+DEM-002,Grade 7,SCH-D1,North Zone,Mathematics,Linear Equations,Term 1,2026-07-15,40,50,Male
+DEM-002,Grade 7,SCH-D1,North Zone,Mathematics,Linear Equations,Term 2,2026-10-15,43,50,Male
+DEM-002,Grade 7,SCH-D1,North Zone,Science,Force & Motion,Term 1,2026-07-20,32,50,Male
+DEM-002,Grade 7,SCH-D1,North Zone,Science,Force & Motion,Term 2,2026-10-20,36,50,Male
+DEM-003,Grade 8,SCH-D2,South Zone,English,Essay Structure,Term 1,2026-07-18,45,100,Female
+DEM-003,Grade 8,SCH-D2,South Zone,English,Essay Structure,Term 2,2026-10-18,39,100,Female
+DEM-004,Grade 8,SCH-D2,South Zone,English,Essay Structure,Term 1,2026-07-18,62,100,Male
+DEM-004,Grade 8,SCH-D2,South Zone,English,Essay Structure,Term 2,2026-10-18,68,100,Male
