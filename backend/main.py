@@ -79,14 +79,30 @@ from .database import (
 )
 from .sample_data import generate_excel_template_bytes, generate_sample_csv_template
 
+def _resolve_writable_dir(preferred: Path, fallback: Path) -> Path:
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / ".write_probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return preferred
+    except OSError:
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
 FRONTEND_DIR = BASE_DIR / "frontend"
-_DATA_ROOT = Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR
-UPLOAD_CACHE_DIR = Path(os.environ.get("EDULERT_UPLOAD_DIR", str(_DATA_ROOT / "uploads")))
-UPLOAD_ARCHIVE_DIR = UPLOAD_CACHE_DIR / "archive"
-LOG_DIR = Path(os.environ.get("EDULERT_LOG_DIR", str(_DATA_ROOT / "logs")))
-UPLOAD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-UPLOAD_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+_RAW_DATA_ROOT = Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR
+_DATA_ROOT = _resolve_writable_dir(_RAW_DATA_ROOT, BASE_DIR)
+UPLOAD_CACHE_DIR = _resolve_writable_dir(
+    Path(os.environ.get("EDULERT_UPLOAD_DIR", str(_DATA_ROOT / "uploads"))),
+    BASE_DIR / "uploads",
+)
+UPLOAD_ARCHIVE_DIR = _resolve_writable_dir(UPLOAD_CACHE_DIR / "archive", BASE_DIR / "uploads" / "archive")
+LOG_DIR = _resolve_writable_dir(
+    Path(os.environ.get("EDULERT_LOG_DIR", str(_DATA_ROOT / "logs"))),
+    BASE_DIR / "logs",
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -189,6 +205,15 @@ _ALLOWED_ORIGINS = [
     for o in os.environ.get("EDULERT_ALLOWED_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000").split(",")
     if o.strip()
 ]
+# Auto-include platform-injected public HTTPS origins on Render / Railway / Fly
+_render_url = (os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+if _render_url and _render_url not in _ALLOWED_ORIGINS:
+    _ALLOWED_ORIGINS.append(_render_url)
+_railway_host = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip()
+if _railway_host:
+    _r_url = f"https://{_railway_host}".rstrip("/")
+    if _r_url not in _ALLOWED_ORIGINS:
+        _ALLOWED_ORIGINS.append(_r_url)
 
 app.add_middleware(
     CORSMiddleware,

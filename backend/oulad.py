@@ -91,10 +91,22 @@ OULAD_DOMAIN_NOTE = (
     "for Indian K-12 / school students unless independently re-validated on compatible local data."
 )
 
+def _safe_mkdir(preferred: Path, fallback: Path) -> Path:
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        return preferred
+    except OSError:
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
 _DATA_ROOT = Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR / "data"
-OULAD_DIR = Path(os.environ.get("EDULERT_OULAD_DIR", str(_DATA_ROOT / "oulad")))
-MODELS_DIR = Path(os.environ.get("EDULERT_MODELS_DIR", str((Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR) / "models")))
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
+OULAD_DIR = _safe_mkdir(Path(os.environ.get("EDULERT_OULAD_DIR", str(_DATA_ROOT / "oulad"))), BASE_DIR / "data" / "oulad")
+_BUNDLED_MODELS_DIR = BASE_DIR / "models"
+MODELS_DIR = _safe_mkdir(
+    Path(os.environ.get("EDULERT_MODELS_DIR", str((Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR) / "models"))),
+    _BUNDLED_MODELS_DIR,
+)
 
 REQUIRED_OULAD_FILES: dict[str, list[str]] = {
     "studentInfo.csv": ["code_module", "code_presentation", "id_student", "final_result"],
@@ -624,11 +636,12 @@ def predict_oulad_profile(
 
     art_path = Path(row["artifact_path"])
     if not art_path.exists():
-        # Fallback to MODELS_DIR basename if container moved
-        alt = MODELS_DIR / art_path.name
-        if not alt.exists():
+        for cand in (MODELS_DIR / art_path.name, _BUNDLED_MODELS_DIR / art_path.name):
+            if cand.exists():
+                art_path = cand
+                break
+        else:
             raise ValueError("Model artifact file could not be located on disk.")
-        art_path = alt
 
     artifact = json.loads(art_path.read_text(encoding="utf-8"))
     fcols = artifact["feature_cols"]

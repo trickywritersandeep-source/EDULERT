@@ -42,8 +42,13 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def create_connection() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
+    try:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        target_path = DB_PATH
+    except OSError:
+        target_path = BASE_DIR / "edulert.db"
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target_path), check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")

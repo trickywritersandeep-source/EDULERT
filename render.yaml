@@ -2,22 +2,26 @@ services:
   - type: web
     name: edulert
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      - key: HOST
+        value: 0.0.0.0
       - key: EDULERT_DATA_DIR
-        value: /data
+        value: /app
       - key: EDULERT_DB_PATH
-        value: /data/edulert.db
+        value: /app/edulert.db
       - key: EDULERT_TRUST_PROXY
         value: "true"
       - key: EDULERT_MAX_FAILED_LOGINS
         value: "8"
-      # Replace with your actual deployed HTTPS origin before going live
+      # Optional: add custom comma-separated HTTPS origins (RENDER_EXTERNAL_URL is auto-included!)
       - key: EDULERT_ALLOWED_ORIGINS
-        value: https://your-production-domain.example.com
-    disk:
-      name: edulert-data
-      mountPath: /data
-      sizeGB: 2
+        sync: false
+    # --- For persistent SQLite storage on paid Starter+ plan, switch plan: starter above
+    # --- set EDULERT_DATA_DIR=/data, EDULERT_DB_PATH=/data/edulert.db, and uncomment below:
+    # disk:
+    #   name: edulert-data
+    #   mountPath: /data
+    #   sizeGB: 2
