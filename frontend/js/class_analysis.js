@@ -132,7 +132,7 @@ const ClassAnalysisUI = (() => {
     if (data.empty) {
       container.innerHTML = data.no_dataset
         ? renderEmptyState(data.message, state, data.catalog, true)
-        : renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog, false);
+        : renderEmptyState(data.message, state, data.catalog, false);
       return;
     }
 
@@ -141,8 +141,6 @@ const ClassAnalysisUI = (() => {
     const activeTopic = state.filters.topic || "all";
 
     container.innerHTML = `
-      ${renderSectionCards(data.catalog, state)}
-
       <div class="grid grid-kpi">
         <div class="kpi-card">
           <div class="kpi-label">Selection Average</div>
@@ -375,15 +373,13 @@ const ClassAnalysisUI = (() => {
     if (data.empty) {
       container.innerHTML = data.no_dataset
         ? renderEmptyState(data.message, state, data.catalog, true)
-        : renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog, false);
+        : renderEmptyState(data.message, state, data.catalog, false);
       return;
     }
 
     const k = data.kpis;
 
     container.innerHTML = `
-      ${renderSectionCards(data.catalog, state)}
-
       <div class="grid grid-kpi-5">
         <div class="kpi-card">
           <div class="kpi-label">Avg Student Performance</div>
