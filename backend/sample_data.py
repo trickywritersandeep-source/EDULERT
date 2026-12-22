@@ -104,9 +104,40 @@ SCHOOL_OFFSET = {
 }
 
 
+def ensure_demo_student(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure the demo Student Portal account exists."""
+    row = conn.execute(
+        "SELECT id FROM users WHERE LOWER(email) = ?",
+        ("student@edulert.demo",),
+    ).fetchone()
+    if row:
+        return
+    conn.execute(
+        """
+        INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "Aarav Patel (STU-0033)",
+            "student@edulert.demo",
+            hash_password("edulert123"),
+            "student",
+            "Grade 6 Student · Oakridge Middle School",
+            json.dumps(["SCH-102"]),
+            json.dumps(["Grade 6"]),
+            json.dumps([]),
+            "North Valley",
+            "STU-0033",
+            1,
+            utc_now(),
+        ),
+    )
+
+
 def seed_demo_users(conn: sqlite3.Connection) -> None:
     count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if count > 0:
+        ensure_demo_student(conn)
         return
 
     now = utc_now()
@@ -153,11 +184,12 @@ def seed_demo_users(conn: sqlite3.Connection) -> None:
     ]
     conn.executemany(
         """
-        INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, is_demo, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        demo_users,
+        [(*u[:9], "", *u[9:]) for u in demo_users],
     )
+    ensure_demo_student(conn)
 
 
 def seed_demo_dataset(conn: sqlite3.Connection) -> int:

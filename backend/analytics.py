@@ -22,7 +22,8 @@ CANONICAL_FIELDS: list[dict[str, Any]] = [
     {"key": "marks_obtained", "label": "Marks Obtained", "required": True, "description": "Numeric score earned by the learner or group."},
     {"key": "max_marks", "label": "Maximum Marks", "required": False, "description": "Total possible marks. Defaults to 100 if omitted (with a warning)."},
     {"key": "student_id", "label": "Student ID (Anonymised)", "required": False, "description": "Optional unique learner code. If absent, analysis switches to group/class level."},
-    {"key": "grade", "label": "Grade / Class", "required": False, "description": "e.g., Grade 7, Class 8A, Year 9."},
+    {"key": "grade", "label": "Grade / Class", "required": False, "description": "e.g., Class 10, Grade 7, Year 9."},
+    {"key": "section", "label": "Section", "required": False, "description": "e.g., 10-A, 10-B, 10-C, 10-D."},
     {"key": "school_id", "label": "School ID", "required": False, "description": "School code or name."},
     {"key": "school_name", "label": "School Name", "required": False, "description": "Optional friendly school name."},
     {"key": "region", "label": "Region / District / Block", "required": False, "description": "Geographic area for regional comparisons."},
@@ -35,7 +36,8 @@ CANONICAL_FIELDS: list[dict[str, Any]] = [
 
 SYNONYMS: dict[str, list[str]] = {
     "student_id": ["student_id", "studentid", "student", "learner_id", "learner", "roll_no", "roll", "pupil_id", "id", "anon_id", "anonymised_id", "child_id"],
-    "grade": ["grade", "class", "standard", "std", "year_group", "level", "grade_level", "class_name", "section"],
+    "grade": ["grade", "class", "standard", "std", "year_group", "level", "grade_level", "class_name"],
+    "section": ["section", "class_section", "division", "batch", "sec", "group_section", "cohort"],
     "school_id": ["school_id", "schoolid", "school_code", "sch_id", "udise", "campus_id", "school"],
     "school_name": ["school_name", "schoolname", "institution", "campus_name"],
     "region": ["region", "district", "block", "zone", "area", "cluster", "state", "city", "territory"],
@@ -498,6 +500,7 @@ def ingest_dataframe(
     seen_flags = {
         "has_student_id": False,
         "has_grade": False,
+        "has_section": False,
         "has_school_id": False,
         "has_region": False,
         "has_subject": False,
@@ -543,6 +546,7 @@ def ingest_dataframe(
 
         student_id = get_field("student_id")
         grade = get_field("grade")
+        section = get_field("section")
         school_id = get_field("school_id")
         school_name = get_field("school_name") or school_id
         region = get_field("region")
@@ -566,6 +570,8 @@ def ingest_dataframe(
             seen_flags["has_student_id"] = True
         if grade:
             seen_flags["has_grade"] = True
+        if section:
+            seen_flags["has_section"] = True
         if school_id:
             seen_flags["has_school_id"] = True
         if region:
@@ -582,7 +588,7 @@ def ingest_dataframe(
             seen_flags["has_gender"] = True
 
         row_hash = hashlib.md5(
-            f"{student_id}|{grade}|{school_id}|{subject}|{topic}|{assessment_name}|{parsed_date}|{marks_val}|{max_val}".encode()
+            f"{student_id}|{grade}|{section}|{school_id}|{subject}|{topic}|{assessment_name}|{parsed_date}|{marks_val}|{max_val}".encode()
         ).hexdigest()
 
         records_to_insert.append(
@@ -590,6 +596,7 @@ def ingest_dataframe(
                 None,
                 student_id,
                 grade,
+                section,
                 school_id,
                 school_name,
                 region,
@@ -643,10 +650,10 @@ def ingest_dataframe(
     conn.executemany(
         """
         INSERT INTO assessments (
-            dataset_id, student_id, grade, school_id, school_name, region,
+            dataset_id, student_id, grade, section, school_id, school_name, region,
             subject, topic, assessment_name, assessment_date, academic_year,
             marks_obtained, max_marks, percentage, gender, row_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [(dataset_id, *r[1:]) for r in records_to_insert],
     )
@@ -693,7 +700,7 @@ def load_filtered_df(
             clauses.append(f"subject IN ({ph})")
             params.extend(subjects)
 
-    for col in ("region", "school_id", "grade", "subject", "topic", "assessment_name", "academic_year", "gender"):
+    for col in ("region", "school_id", "grade", "section", "subject", "topic", "assessment_name", "academic_year", "gender"):
         val = filters.get(col)
         if val and val != "all":
             clauses.append(f"{col} = ?")
@@ -703,6 +710,9 @@ def load_filtered_df(
     df = pd.read_sql_query(sql, conn, params=params)
     if not df.empty:
         df["percentage"] = pd.to_numeric(df["percentage"], errors="coerce").fillna(0.0)
+        if "section" not in df.columns:
+            df["section"] = None
+        df["section_display"] = df["section"].fillna("Unassigned Section")
         df["school_display"] = df["school_name"].fillna(df["school_id"]).fillna("Unspecified School")
         df["subject_display"] = df["subject"].fillna("Unspecified Subject")
         df["topic_display"] = df["topic"].fillna("General Assessment")
@@ -735,6 +745,7 @@ def get_filter_options(
             for sid, sub in (df.dropna(subset=["school_id"]).groupby("school_id") if "school_id" in df.columns else [])
         ],
         "grades": uniq("grade"),
+        "sections": uniq("section"),
         "subjects": uniq("subject"),
         "topics": uniq("topic"),
         "assessment_names": uniq("assessment_name"),
@@ -1557,9 +1568,902 @@ def compute_dashboard_summary(
         "class_stats": class_stats,
         "heatmap": {"grades": heatmap_grades, "subjects": heatmap_subjects, "rows": heatmap_cells},
         "gender_stats": gender_stats,
+        "equity_insights": compute_equity_insights(gender_stats, region_stats),
+        "data_completeness": compute_data_completeness(df, schema_flags),
         "top_alerts": risk_data["profiles"][:8],
         "faculty_alerts_preview": faculty_alerts[:5],
         "intervention_summary": intervention_summary,
+    }
+
+
+def compute_data_completeness(df: pd.DataFrame, schema_flags: dict[str, Any]) -> dict[str, Any]:
+    """Compute honest per-field completeness percentages without fabricating missing values."""
+    total = int(len(df))
+    if total == 0:
+        return {"overall_pct": 0.0, "total_records": 0, "fields": []}
+
+    def _pct(col: str, flag: str | None = None) -> tuple[float, int]:
+        if flag and not schema_flags.get(flag, False):
+            return 0.0, 0
+        if col not in df.columns:
+            return 0.0, 0
+        series = df[col]
+        valid = int(series.notna().sum() - series.astype(str).str.strip().isin(["", "nan", "None", "null"]).sum())
+        valid = max(0, min(total, valid))
+        return round(valid / total * 100.0, 1), valid
+
+    field_defs = [
+        ("Student ID", "student_id", "has_student_id", True),
+        ("Assessment Scores", "percentage", None, True),
+        ("Subject", "subject", "has_subject", True),
+        ("Topic / Competency", "topic", "has_topic", True),
+        ("Assessment Date", "assessment_date", "has_date", False),
+        ("Grade / Class", "grade", "has_grade", True),
+        ("Section", "section", "has_section", False),
+        ("School", "school_id", "has_school_id", False),
+        ("Region / District", "region", "has_region", False),
+        ("Gender (Equity)", "gender", "has_gender", False),
+        ("Attendance", "attendance", "has_attendance", False),
+    ]
+    fields = []
+    core_vals = []
+    for label, col, flag, is_core in field_defs:
+        pct, count = _pct(col, flag)
+        status = "complete" if pct >= 95 else ("partial" if pct > 0 else "missing")
+        fields.append({
+            "label": label,
+            "column": col,
+            "pct": pct,
+            "filled_count": count,
+            "total_count": total,
+            "status": status,
+            "core": is_core,
+        })
+        if is_core:
+            core_vals.append(pct)
+
+    overall_pct = round(float(np.mean(core_vals)), 1) if core_vals else 0.0
+    return {
+        "overall_pct": overall_pct,
+        "total_records": total,
+        "fields": fields,
+        "note": "Missing optional columns (such as attendance) are reported honestly and never invented.",
+    }
+
+
+def compute_equity_insights(
+    gender_stats: list[dict[str, Any]],
+    region_stats: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Summarize gender and regional equity gaps in plain language."""
+    gender_gap = None
+    region_gap = None
+    notes: list[str] = []
+
+    if len(gender_stats) >= 2:
+        ordered = sorted(gender_stats, key=lambda x: x["avg_score"], reverse=True)
+        hi, lo = ordered[0], ordered[-1]
+        gender_gap = round(float(hi["avg_score"] - lo["avg_score"]), 1)
+        if gender_gap >= 5.0:
+            notes.append(
+                f"Gender equity gap of {gender_gap:.1f} pts ({hi['gender']}: {hi['avg_score']}% vs {lo['gender']}: {lo['avg_score']}%). Review targeted support for equity."
+            )
+        else:
+            notes.append(
+                f"Scores across recorded genders are within {gender_gap:.1f} pts ({hi['gender']}: {hi['avg_score']}% vs {lo['gender']}: {lo['avg_score']}%)."
+            )
+
+    if len(region_stats) >= 2:
+        ordered = sorted(region_stats, key=lambda x: x["avg_score"], reverse=True)
+        hi, lo = ordered[0], ordered[-1]
+        region_gap = round(float(hi["avg_score"] - lo["avg_score"]), 1)
+        if region_gap >= 5.0:
+            notes.append(
+                f"Regional gap of {region_gap:.1f} pts between {hi['region']} ({hi['avg_score']}%) and {lo['region']} ({lo['avg_score']}%). Prioritize resources accordingly."
+            )
+        else:
+            notes.append(
+                f"Regional performance is closely balanced ({region_gap:.1f} pt spread from {lo['region']} to {hi['region']})."
+            )
+
+    return {
+        "gender_gap_pts": gender_gap,
+        "region_gap_pts": region_gap,
+        "notes": notes,
+        "has_signal": bool(notes),
+    }
+
+
+def compute_learning_gap_groups(
+    df: pd.DataFrame,
+    schema_flags: dict[str, Any],
+    proficiency_threshold: float = 55.0,
+) -> dict[str, Any]:
+    """Group students (or class groups if Student ID is absent) by shared weak topics."""
+    if df.empty:
+        return {"entity_mode": "student", "groups": [], "total_groups": 0, "total_flagged_learners": 0}
+
+    has_student_id = bool(schema_flags.get("has_student_id") and df["student_id"].notna().any())
+    has_topic = bool(schema_flags.get("has_topic") and df["topic"].notna().any())
+    work = df.copy()
+    work["subject_display"] = work["subject"].fillna("General")
+    work["topic_display"] = work["topic"].fillna(work["subject_display"]) if has_topic else work["subject_display"]
+    work["grade_display"] = work["grade"].fillna("All Grades")
+    work["school_display"] = work["school_name"].fillna(work["school_id"].fillna("School"))
+    work["school_id_display"] = work["school_id"].fillna("")
+    work["region_display"] = work["region"].fillna("")
+
+    entity_col = "student_id" if has_student_id else None
+    groups: list[dict[str, Any]] = []
+    flagged_entities_all: set[str] = set()
+
+    if has_student_id:
+        valid = work[work["student_id"].notna()].copy()
+        stu_topic = (
+            valid.groupby(["student_id", "subject_display", "topic_display", "grade_display", "school_id_display", "school_display", "region_display"])["percentage"]
+            .mean()
+            .reset_index()
+        )
+        total_by_topic = (
+            stu_topic.groupby(["subject_display", "topic_display"])["student_id"]
+            .nunique()
+            .to_dict()
+        )
+        struggling = stu_topic[stu_topic["percentage"] < proficiency_threshold]
+        for (subj, topic), sub in struggling.groupby(["subject_display", "topic_display"]):
+            members = (
+                sub.sort_values("percentage")
+                .groupby("student_id", as_index=False)
+                .agg(
+                    avg_score=("percentage", "mean"),
+                    grade=("grade_display", "first"),
+                    school_id=("school_id_display", "first"),
+                    school_name=("school_display", "first"),
+                    region=("region_display", "first"),
+                )
+            )
+            if len(members) < 2:
+                continue
+            member_list = []
+            for _, r in members.iterrows():
+                sid = str(r["student_id"])
+                flagged_entities_all.add(sid)
+                member_list.append({
+                    "student_id": sid,
+                    "avg_score": round(float(r["avg_score"]), 1),
+                    "grade": str(r["grade"]),
+                    "school_id": str(r["school_id"]),
+                    "school_name": str(r["school_name"]),
+                    "region": str(r["region"]),
+                })
+            avg_score = round(float(members["avg_score"].mean()), 1)
+            total_tested = int(total_by_topic.get((subj, topic), len(members)))
+            share_pct = round(len(members) / max(1, total_tested) * 100.0, 1)
+            severity = "HIGH" if (avg_score < 42 or share_pct >= 40) else ("MEDIUM" if (avg_score < 50 or share_pct >= 25) else "LOW")
+            top_school = members["school_id"].mode().iloc[0] if not members["school_id"].empty else ""
+            top_grade = members["grade"].mode().iloc[0] if not members["grade"].empty else ""
+            top_region = members["region"].mode().iloc[0] if not members["region"].empty else ""
+            groups.append({
+                "group_id": f"{subj}__{topic}".lower().replace(" ", "-"),
+                "group_name": f"{topic} Support Group",
+                "subject": str(subj),
+                "topic": str(topic),
+                "grade": str(top_grade),
+                "school_id": str(top_school),
+                "region": str(top_region),
+                "learner_count": int(len(member_list)),
+                "total_tested": total_tested,
+                "share_pct": share_pct,
+                "avg_score": avg_score,
+                "severity": severity,
+                "members": member_list[:30],
+                "member_ids": [m["student_id"] for m in member_list],
+                "recommended_activities": _recommended_activities(str(subj), str(topic)),
+                "rationale": f"{len(member_list)} students scored below {proficiency_threshold:.0f}% (group avg {avg_score}%) in {topic}. Grouping them enables targeted small-group practice.",
+            })
+    else:
+        # Group-level fallback when student IDs are absent
+        cls_topic = (
+            work.groupby(["school_display", "school_id_display", "grade_display", "region_display", "subject_display", "topic_display"])["percentage"]
+            .agg(["mean", "count"])
+            .reset_index()
+        )
+        struggling = cls_topic[cls_topic["mean"] < proficiency_threshold]
+        for (subj, topic), sub in struggling.groupby(["subject_display", "topic_display"]):
+            avg_score = round(float(sub["mean"].mean()), 1)
+            severity = "HIGH" if avg_score < 42 else ("MEDIUM" if avg_score < 50 else "LOW")
+            members = [
+                {
+                    "student_id": f"{r['school_display']} · {r['grade_display']}",
+                    "avg_score": round(float(r["mean"]), 1),
+                    "grade": str(r["grade_display"]),
+                    "school_id": str(r["school_id_display"]),
+                    "school_name": str(r["school_display"]),
+                    "region": str(r["region_display"]),
+                }
+                for _, r in sub.sort_values("mean").iterrows()
+            ]
+            groups.append({
+                "group_id": f"{subj}__{topic}".lower().replace(" ", "-"),
+                "group_name": f"{topic} Class Cohort",
+                "subject": str(subj),
+                "topic": str(topic),
+                "grade": members[0]["grade"] if members else "",
+                "school_id": members[0]["school_id"] if members else "",
+                "region": members[0]["region"] if members else "",
+                "learner_count": int(len(members)),
+                "total_tested": int(len(members)),
+                "share_pct": 100.0,
+                "avg_score": avg_score,
+                "severity": severity,
+                "members": members,
+                "member_ids": [m["student_id"] for m in members],
+                "recommended_activities": _recommended_activities(str(subj), str(topic)),
+                "rationale": f"Student IDs are not in this dataset, so {len(members)} class cohort(s) averaging {avg_score}% in {topic} are grouped for targeted reteaching.",
+            })
+
+    sev_rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+    groups.sort(key=lambda g: (sev_rank.get(g["severity"], 3), -g["learner_count"], g["avg_score"]))
+    return {
+        "entity_mode": "student" if has_student_id else "group",
+        "threshold": proficiency_threshold,
+        "groups": groups,
+        "total_groups": len(groups),
+        "total_flagged_learners": len(flagged_entities_all) if has_student_id else sum(g["learner_count"] for g in groups),
+    }
+
+
+def compute_student_portal_overview(
+    conn: sqlite3.Connection,
+    dataset: dict[str, Any],
+    student_id: str,
+) -> dict[str, Any]:
+    """Build an encouraging, strictly self-scoped Student Portal payload."""
+    rows = conn.execute(
+        """
+        SELECT subject, topic, assessment_name, assessment_date, academic_year,
+               marks_obtained, max_marks, percentage, grade, school_id, school_name, region
+        FROM assessments
+        WHERE dataset_id = ? AND student_id = ?
+        ORDER BY assessment_date ASC, id ASC
+        """,
+        (dataset["id"], student_id),
+    ).fetchall()
+    if not rows:
+        return {"empty": True, "student_id": student_id, "message": "No assessment records are linked to this student ID in the active dataset."}
+
+    df = pd.DataFrame([dict(r) for r in rows])
+    grade = str(df["grade"].dropna().iloc[-1]) if df["grade"].notna().any() else "—"
+    school_name = str(df["school_name"].dropna().iloc[-1]) if df["school_name"].notna().any() else "Your School"
+    school_id = str(df["school_id"].dropna().iloc[-1]) if df["school_id"].notna().any() else ""
+    region = str(df["region"].dropna().iloc[-1]) if df["region"].notna().any() else ""
+
+    # Anonymous grade-level peer average (no other student IDs exposed)
+    peer_row = conn.execute(
+        "SELECT AVG(percentage) FROM assessments WHERE dataset_id = ? AND grade = ? AND school_id = ?",
+        (dataset["id"], grade, school_id),
+    ).fetchone()
+    peer_avg = round(float(peer_row[0]), 1) if peer_row and peer_row[0] is not None else None
+
+    overall_avg = round(float(df["percentage"].mean()), 1)
+    # Longitudinal trend grouped by assessment period
+    trend_series = []
+    if df["assessment_date"].notna().any():
+        grp = (
+            df.dropna(subset=["assessment_date"])
+            .groupby(["assessment_date", "assessment_name"], as_index=False)["percentage"]
+            .mean()
+            .sort_values("assessment_date")
+        )
+        for _, r in grp.iterrows():
+            trend_series.append({
+                "date": str(r["assessment_date"])[:10],
+                "label": str(r["assessment_name"] or r["assessment_date"])[:18],
+                "score": round(float(r["percentage"]), 1),
+            })
+
+    scores_seq = [t["score"] for t in trend_series] if trend_series else df["percentage"].tolist()
+    predicted_next, trend_slope, trend_label, confidence = _predict_next_score(scores_seq)
+    recent_delta = round(scores_seq[-1] - scores_seq[0], 1) if len(scores_seq) >= 2 else 0.0
+
+    # Subject mastery
+    subject_stats = []
+    for subj, sub in df.groupby(df["subject"].fillna("General")):
+        avg = round(float(sub["percentage"].mean()), 1)
+        level = "Strong" if avg >= 70 else ("Building" if avg >= 50 else "Focus Area")
+        subject_stats.append({
+            "subject": str(subj),
+            "avg_score": avg,
+            "assessments": int(len(sub)),
+            "level": level,
+        })
+    subject_stats.sort(key=lambda x: x["avg_score"])
+
+    # Topic breakdown with friendly practice tips
+    topic_stats = []
+    for (subj, topic), sub in df.groupby([df["subject"].fillna("General"), df["topic"].fillna(df["subject"].fillna("General"))]):
+        avg = round(float(sub["percentage"].mean()), 1)
+        priority = "HIGH" if avg < 45 else ("MEDIUM" if avg < 62 else "LOW")
+        topic_stats.append({
+            "subject": str(subj),
+            "topic": str(topic),
+            "avg_score": avg,
+            "assessments": int(len(sub)),
+            "priority": priority,
+            "latest_score": round(float(sub["percentage"].iloc[-1]), 1),
+            "practice_tips": _recommended_activities(str(subj), str(topic)),
+        })
+    topic_stats.sort(key=lambda x: x["avg_score"])
+
+    # Personal assigned interventions (no teacher internal notes leaked beyond helpful fields)
+    int_rows = conn.execute(
+        """
+        SELECT id, activity_title, strategy_type, subject, topic, status, priority,
+               revision_materials, practice_exercises, remedial_sessions,
+               baseline_score, followup_score, due_date, updated_at
+        FROM interventions
+        WHERE dataset_id = ? AND student_id = ?
+        ORDER BY updated_at DESC
+        """,
+        (dataset["id"], student_id),
+    ).fetchall()
+    interventions = []
+    for r in int_rows:
+        d = dict(r)
+        gain = None
+        if d.get("baseline_score") is not None and d.get("followup_score") is not None:
+            gain = round(float(d["followup_score"]) - float(d["baseline_score"]), 1)
+        d["gain"] = gain
+        interventions.append(d)
+
+    # Recent encouraging remarks shared for this student
+    rem_rows = conn.execute(
+        """
+        SELECT author_name, subject, topic, tag, remark, created_at
+        FROM teacher_remarks
+        WHERE dataset_id = ? AND student_id = ?
+        ORDER BY created_at DESC LIMIT 8
+        """,
+        (dataset["id"], student_id),
+    ).fetchall()
+    remarks = [dict(r) for r in rem_rows]
+
+    # Recent assessment log
+    recent_assessments = []
+    for _, r in df.tail(10).iloc[::-1].iterrows():
+        recent_assessments.append({
+            "assessment_name": str(r["assessment_name"] or "Assessment"),
+            "date": str(r["assessment_date"])[:10] if r["assessment_date"] else "—",
+            "subject": str(r["subject"] or "—"),
+            "topic": str(r["topic"] or "—"),
+            "marks": f"{r['marks_obtained']:.0f}/{r['max_marks']:.0f}",
+            "percentage": round(float(r["percentage"]), 1),
+        })
+
+    return {
+        "empty": False,
+        "dataset": {"name": dataset["name"], "source_type": dataset["source_type"]},
+        "student": {
+            "student_id": student_id,
+            "grade": grade,
+            "school_name": school_name,
+            "region": region,
+            "overall_avg": overall_avg,
+            "peer_avg": peer_avg,
+            "predicted_next": predicted_next,
+            "trend_label": trend_label,
+            "recent_delta": recent_delta,
+            "confidence": confidence,
+            "total_assessments": int(len(df)),
+            "strongest_subject": subject_stats[-1]["subject"] if subject_stats else "—",
+            "strongest_score": subject_stats[-1]["avg_score"] if subject_stats else 0.0,
+            "focus_topic": topic_stats[0]["topic"] if topic_stats else "—",
+            "focus_subject": topic_stats[0]["subject"] if topic_stats else "—",
+            "focus_score": topic_stats[0]["avg_score"] if topic_stats else 0.0,
+        },
+        "trend_series": trend_series,
+        "subject_stats": subject_stats,
+        "topic_stats": topic_stats,
+        "focus_topics": [t for t in topic_stats if t["priority"] in ("HIGH", "MEDIUM")][:6],
+        "interventions": interventions,
+        "remarks": remarks,
+        "recent_assessments": recent_assessments,
+        "data_note": "Your progress is calculated strictly from your recorded assessments. Missing attendance or personal info is never invented.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Class Management (Class 10: 10-A, 10-B, 10-C, 10-D) & Consolidated Overall Analysis
+# ---------------------------------------------------------------------------
+
+REQUIRED_CLASS = "Class 10"
+REQUIRED_SECTIONS = ["10-A", "10-B", "10-C", "10-D"]
+
+
+def _severity_label(avg_score: float, struggling_pct: float) -> str:
+    if avg_score < 45 or struggling_pct >= 50:
+        return "HIGH"
+    if avg_score < 58 or struggling_pct >= 30:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _compute_scope_catalog(
+    conn: sqlite3.Connection,
+    dataset_id: int,
+    user: dict[str, Any],
+) -> dict[str, Any]:
+    """Summarize actual grades & sections present in the DB alongside required Class 10 sections."""
+    base_df = load_filtered_df(conn, dataset_id, user=user, filters={}, respect_teacher_scope=(user.get("role") == "teacher"))
+    if base_df.empty:
+        base_df = load_filtered_df(conn, dataset_id, user=None, filters={}, respect_teacher_scope=False)
+
+    has_section = bool(not base_df.empty and "section" in base_df.columns and base_df["section"].notna().any())
+    has_student_id = bool(not base_df.empty and "student_id" in base_df.columns and base_df["student_id"].notna().any())
+
+    # Required Class 10 section cards (strictly from real records — zero fabricated rows)
+    section_cards = []
+    class10_df = base_df[base_df["grade"].astype(str).str.lower() == REQUIRED_CLASS.lower()] if not base_df.empty else pd.DataFrame()
+    for sec in REQUIRED_SECTIONS:
+        if has_section and not base_df.empty:
+            sec_df = base_df[base_df["section"].astype(str).str.upper() == sec.upper()]
+            if not class10_df.empty:
+                sec_in_10 = class10_df[class10_df["section"].astype(str).str.upper() == sec.upper()]
+                if not sec_in_10.empty:
+                    sec_df = sec_in_10
+        else:
+            sec_df = pd.DataFrame()
+        section_cards.append({
+            "section": sec,
+            "class_name": REQUIRED_CLASS,
+            "available": bool(not sec_df.empty),
+            "record_count": int(len(sec_df)),
+            "student_count": int(sec_df["student_id"].dropna().nunique()) if (not sec_df.empty and has_student_id) else 0,
+            "avg_score": round(float(sec_df["percentage"].mean()), 1) if not sec_df.empty else None,
+        })
+
+    available_grades = []
+    if not base_df.empty and "grade" in base_df.columns:
+        for g, sub in base_df.dropna(subset=["grade"]).groupby("grade"):
+            available_grades.append({
+                "grade": str(g),
+                "record_count": int(len(sub)),
+                "student_count": int(sub["student_id"].dropna().nunique()) if has_student_id else 0,
+                "avg_score": round(float(sub["percentage"].mean()), 1),
+            })
+        available_grades.sort(key=lambda x: x["grade"])
+
+    available_sections = (
+        sorted({str(v) for v in base_df["section"].dropna().unique() if str(v).strip()})
+        if has_section
+        else []
+    )
+    available_subjects = (
+        sorted({str(v) for v in base_df["subject"].dropna().unique() if str(v).strip()})
+        if not base_df.empty and "subject" in base_df.columns
+        else []
+    )
+    return {
+        "required_class": REQUIRED_CLASS,
+        "required_sections": REQUIRED_SECTIONS,
+        "section_cards": section_cards,
+        "has_class_10": bool(not class10_df.empty),
+        "has_section_column": has_section,
+        "available_grades": available_grades,
+        "available_sections": available_sections,
+        "available_subjects": available_subjects,
+    }
+
+
+def compute_class_management_view(
+    conn: sqlite3.Connection,
+    dataset: dict[str, Any],
+    user: dict[str, Any],
+    filters: dict[str, Any] | None = None,
+    proficiency_threshold: float = 50.0,
+) -> dict[str, Any]:
+    """Class Management payload for Class 10 (10-A..10-D) plus all existing DB grades."""
+    filters = dict(filters or {})
+    catalog = _compute_scope_catalog(conn, dataset["id"], user)
+    df = load_filtered_df(
+        conn,
+        dataset["id"],
+        user=user,
+        filters=filters,
+        respect_teacher_scope=(user.get("role") == "teacher"),
+    )
+
+    if df.empty:
+        selected_grade = filters.get("grade") or "all"
+        selected_section = filters.get("section") or "all"
+        avail_names = ", ".join(g["grade"] for g in catalog["available_grades"]) or "none"
+        msg_parts = []
+        if selected_grade != "all" and selected_section != "all":
+            msg_parts.append(f"No assessment records found for {selected_grade} — Section {selected_section}.")
+        elif selected_grade != "all":
+            msg_parts.append(f"No assessment records found for {selected_grade}.")
+        elif selected_section != "all":
+            msg_parts.append(f"No assessment records found for Section {selected_section}.")
+        else:
+            msg_parts.append("No assessment records match the selected filters.")
+        msg_parts.append(
+            f"The active dataset currently contains records for: {avail_names}"
+            + (" (with sections: " + ", ".join(catalog["available_sections"]) + ")." if catalog["available_sections"] else " (no 'section' column populated yet).")
+        )
+        msg_parts.append("No synthetic student data has been fabricated. Upload a CSV/Excel file with Class 10 / Section columns or select an existing class to inspect real records.")
+        return {
+            "empty": True,
+            "message": " ".join(msg_parts),
+            "catalog": catalog,
+            "filters": filters,
+            "dataset": {"id": dataset["id"], "name": dataset["name"], "source_type": dataset["source_type"]},
+            "subjects": [],
+            "topics": [],
+            "students": [],
+            "summary": None,
+        }
+
+    schema_flags = dataset["schema_flags"]
+    has_student_id = bool(schema_flags.get("has_student_id") and df["student_id"].notna().any())
+    has_date = bool(schema_flags.get("has_date") and df["assessment_date"].notna().any())
+
+    # Available subjects inside current class/section scope (ignoring subject/topic filter for subject cards)
+    scope_no_subj = {k: v for k, v in filters.items() if k not in ("subject", "topic")}
+    scope_df = load_filtered_df(
+        conn, dataset["id"], user=user, filters=scope_no_subj,
+        respect_teacher_scope=(user.get("role") == "teacher"),
+    )
+    if scope_df.empty:
+        scope_df = df
+
+    subject_cards = []
+    for subj, sub in scope_df.groupby("subject_display"):
+        avg = round(float(sub["percentage"].mean()), 1)
+        prof = round(float((sub["percentage"] >= proficiency_threshold).mean() * 100.0), 1)
+        topic_means = sub.groupby("topic_display")["percentage"].mean().sort_values()
+        weakest_t = str(topic_means.index[0]) if len(topic_means) else "—"
+        weakest_s = round(float(topic_means.iloc[0]), 1) if len(topic_means) else 0.0
+        subject_cards.append({
+            "subject": str(subj),
+            "avg_score": avg,
+            "proficiency_rate": prof,
+            "record_count": int(len(sub)),
+            "student_count": int(sub["student_id"].dropna().nunique()) if has_student_id else 0,
+            "topic_count": int(sub["topic_display"].nunique()),
+            "weakest_topic": weakest_t,
+            "weakest_topic_score": weakest_s,
+        })
+    subject_cards.sort(key=lambda x: x["avg_score"])
+
+    # Topic-wise analysis for selected subject/filters
+    topics = []
+    for (subj, topic), sub in df.groupby(["subject_display", "topic_display"]):
+        avg = round(float(sub["percentage"].mean()), 1)
+        struggling_count = int((sub["percentage"] < proficiency_threshold).sum())
+        struggling_pct = round(struggling_count / max(1, len(sub)) * 100.0, 1)
+        trend_delta = None
+        if has_date:
+            dsub = sub.dropna(subset=["assessment_date"]).sort_values("assessment_date")
+            by_d = dsub.groupby("assessment_date")["percentage"].mean()
+            if len(by_d) >= 2:
+                trend_delta = round(float(by_d.iloc[-1] - by_d.iloc[0]), 1)
+        topics.append({
+            "subject": str(subj),
+            "topic": str(topic),
+            "avg_score": avg,
+            "min_score": round(float(sub["percentage"].min()), 1),
+            "max_score": round(float(sub["percentage"].max()), 1),
+            "struggling_count": struggling_count,
+            "struggling_pct": struggling_pct,
+            "severity": _severity_label(avg, struggling_pct),
+            "record_count": int(len(sub)),
+            "student_count": int(sub["student_id"].dropna().nunique()) if has_student_id else 0,
+            "trend_delta": trend_delta,
+        })
+    topics.sort(key=lambda x: (x["avg_score"], -x["struggling_pct"]))
+
+    # Student roster in current selection
+    students = []
+    if has_student_id:
+        risk_data = compute_risk_profiles(df, schema_flags, at_risk_threshold=45.0)
+        for p in risk_data["profiles"][:120]:
+            students.append({
+                "student_id": p["entity_id"],
+                "label": p["label"],
+                "grade": p["grade"],
+                "school_name": p["school_name"],
+                "avg_score": p["current_avg"],
+                "predicted_next": p["predicted_next"],
+                "trend_label": p["trend_label"],
+                "risk_level": p["risk_level"],
+                "weakest_topic": p["weakest_topic"],
+                "weakest_subject": p["weakest_topic_subject"],
+            })
+
+    return {
+        "empty": False,
+        "dataset": {"id": dataset["id"], "name": dataset["name"], "source_type": dataset["source_type"]},
+        "catalog": catalog,
+        "filters": filters,
+        "summary": {
+            "avg_score": round(float(df["percentage"].mean()), 1),
+            "proficiency_rate": round(float((df["percentage"] >= proficiency_threshold).mean() * 100.0), 1),
+            "record_count": int(len(df)),
+            "student_count": int(df["student_id"].dropna().nunique()) if has_student_id else 0,
+            "subject_count": int(df["subject_display"].nunique()),
+            "topic_count": int(df["topic_display"].nunique()),
+            "weakest_topic": topics[0]["topic"] if topics else "—",
+            "weakest_topic_score": topics[0]["avg_score"] if topics else 0.0,
+        },
+        "subjects": subject_cards,
+        "topics": topics,
+        "students": students,
+        "available_topics": sorted({str(t["topic"]) for t in topics}),
+    }
+
+
+def compute_overall_analysis(
+    conn: sqlite3.Connection,
+    dataset: dict[str, Any],
+    user: dict[str, Any],
+    filters: dict[str, Any] | None = None,
+    proficiency_threshold: float = 50.0,
+    at_risk_threshold: float = 45.0,
+) -> dict[str, Any]:
+    """Consolidated Overall Analysis dashboard: avg, weekly student reports, weakest topics,
+    early-warning status, data completeness, and interactive performance heatmaps."""
+    filters = dict(filters or {})
+    catalog = _compute_scope_catalog(conn, dataset["id"], user)
+    df = load_filtered_df(
+        conn,
+        dataset["id"],
+        user=user,
+        filters=filters,
+        respect_teacher_scope=(user.get("role") == "teacher"),
+    )
+    if df.empty:
+        selected_grade = filters.get("grade") or "all"
+        selected_section = filters.get("section") or "all"
+        avail_names = ", ".join(g["grade"] for g in catalog["available_grades"]) or "none"
+        scope_desc = (
+            f"{selected_grade} — Section {selected_section}"
+            if (selected_grade != "all" and selected_section != "all")
+            else (selected_grade if selected_grade != "all" else (f"Section {selected_section}" if selected_section != "all" else "selected filters"))
+        )
+        return {
+            "empty": True,
+            "message": (
+                f"No assessment records found for {scope_desc}. "
+                f"The active dataset currently contains: {avail_names}"
+                + (f" (sections: {', '.join(catalog['available_sections'])})" if catalog["available_sections"] else " (no 'section' column populated yet)")
+                + ". No data has been fabricated. Select an existing class or upload Class 10 / Section records."
+            ),
+            "catalog": catalog,
+            "filters": filters,
+            "dataset": {"id": dataset["id"], "name": dataset["name"], "source_type": dataset["source_type"]},
+        }
+
+    schema_flags = dataset["schema_flags"]
+    has_student_id = bool(schema_flags.get("has_student_id") and df["student_id"].notna().any())
+    has_date = bool(schema_flags.get("has_date") and df["assessment_date"].notna().any())
+
+    # 1. Average student performance KPIs
+    avg_score = round(float(df["percentage"].mean()), 1)
+    proficiency_rate = round(float((df["percentage"] >= proficiency_threshold).mean() * 100.0), 1)
+    mastery_rate = round(float((df["percentage"] >= 75.0).mean() * 100.0), 1)
+    unique_students = int(df["student_id"].dropna().nunique()) if has_student_id else 0
+
+    # 2. Weakest topics identification
+    weak_topics = []
+    for (subj, topic), sub in df.groupby(["subject_display", "topic_display"]):
+        t_avg = round(float(sub["percentage"].mean()), 1)
+        strug = int((sub["percentage"] < proficiency_threshold).sum())
+        strug_pct = round(strug / max(1, len(sub)) * 100.0, 1)
+        weak_topics.append({
+            "subject": str(subj),
+            "topic": str(topic),
+            "avg_score": t_avg,
+            "struggling_count": strug,
+            "struggling_pct": strug_pct,
+            "record_count": int(len(sub)),
+            "student_count": int(sub["student_id"].dropna().nunique()) if has_student_id else 0,
+            "severity": _severity_label(t_avg, strug_pct),
+        })
+    weak_topics.sort(key=lambda x: (x["avg_score"], -x["struggling_pct"]))
+
+    # 3. Early-warning status for students
+    risk_data = compute_risk_profiles(df, schema_flags, at_risk_threshold=at_risk_threshold)
+
+    # 4. Data completeness monitoring (includes Section!)
+    completeness = compute_data_completeness(df, schema_flags)
+
+    # 5. Student-wise weekly performance reports (honestly grouped from actual assessment_date)
+    weeks: list[dict[str, str]] = []
+    weekly_reports: list[dict[str, Any]] = []
+    date_cadence = "none"
+    cadence_note = "Assessment dates are not present in this dataset, so weekly reports cannot be generated without fabricating dates."
+    trend_delta = None
+
+    if has_date:
+        ddf = df.dropna(subset=["assessment_date"]).copy()
+        ddf["dt"] = pd.to_datetime(ddf["assessment_date"], errors="coerce")
+        ddf = ddf.dropna(subset=["dt"])
+        if not ddf.empty:
+            distinct_dates = sorted(ddf["dt"].dt.normalize().unique())
+            if len(distinct_dates) >= 2:
+                gaps = [(distinct_dates[i] - distinct_dates[i - 1]).days for i in range(1, len(distinct_dates))]
+                median_gap = float(np.median(gaps))
+                date_cadence = "weekly" if median_gap <= 10 else "periodic"
+            else:
+                date_cadence = "single"
+
+            iso = ddf["dt"].dt.isocalendar()
+            ddf["week_key"] = iso.year.astype(str) + "-W" + iso.week.astype(str).str.zfill(2)
+            week_meta = (
+                ddf.groupby("week_key")
+                .agg(min_dt=("dt", "min"), period=("period_label", "first"))
+                .sort_values("min_dt")
+            )
+            recent_week_keys = list(week_meta.index[-8:])
+            for wk in recent_week_keys:
+                row = week_meta.loc[wk]
+                weeks.append({
+                    "key": str(wk),
+                    "label": f"{wk} ({row['min_dt'].strftime('%b %d')})",
+                    "assessment": str(row["period"])[:22],
+                })
+
+            if date_cadence == "weekly":
+                cadence_note = f"Showing the latest {len(weeks)} recorded weekly periods from actual assessment dates."
+            elif date_cadence == "periodic":
+                cadence_note = (
+                    f"Assessments in this dataset are recorded on {len(distinct_dates)} periodic/term dates "
+                    f"(not strictly every week). Scores are grouped honestly into their actual calendar weeks below."
+                )
+            else:
+                cadence_note = "Only 1 assessment date is present in the selected records."
+
+            # Overall delta across first vs latest displayed week
+            w_means = ddf[ddf["week_key"].isin(recent_week_keys)].groupby("week_key")["percentage"].mean()
+            if len(recent_week_keys) >= 2 and recent_week_keys[0] in w_means and recent_week_keys[-1] in w_means:
+                trend_delta = round(float(w_means[recent_week_keys[-1]] - w_means[recent_week_keys[0]]), 1)
+
+            if has_student_id:
+                risk_lookup = {p["entity_id"]: p["risk_level"] for p in risk_data["profiles"]}
+                stu_grp = ddf.groupby(["student_id", "grade_display", "school_display"])
+                for (sid, grd, sch), sub in stu_grp:
+                    wk_scores = sub.groupby("week_key")["percentage"].mean().round(1).to_dict()
+                    series = {wk: (float(wk_scores[wk]) if wk in wk_scores else None) for wk in recent_week_keys}
+                    present_vals = [series[wk] for wk in recent_week_keys if series[wk] is not None]
+                    w_avg = round(float(np.mean(present_vals)), 1) if present_vals else round(float(sub["percentage"].mean()), 1)
+                    delta = round(float(present_vals[-1] - present_vals[0]), 1) if len(present_vals) >= 2 else None
+                    weekly_reports.append({
+                        "entity_id": str(sid),
+                        "grade": str(grd),
+                        "school_name": str(sch),
+                        "scores_by_week": series,
+                        "avg_score": w_avg,
+                        "latest_score": present_vals[-1] if present_vals else None,
+                        "delta": delta,
+                        "assessments": int(len(sub)),
+                        "risk_level": risk_lookup.get(str(sid), "On Track"),
+                    })
+                weekly_reports.sort(key=lambda r: r["avg_score"])
+            else:
+                # Honest group-level weekly report fallback if Student ID is missing
+                for (sch, grd), sub in ddf.groupby(["school_display", "grade_display"]):
+                    wk_scores = sub.groupby("week_key")["percentage"].mean().round(1).to_dict()
+                    series = {wk: (float(wk_scores[wk]) if wk in wk_scores else None) for wk in recent_week_keys}
+                    present_vals = [series[wk] for wk in recent_week_keys if series[wk] is not None]
+                    w_avg = round(float(np.mean(present_vals)), 1) if present_vals else round(float(sub["percentage"].mean()), 1)
+                    delta = round(float(present_vals[-1] - present_vals[0]), 1) if len(present_vals) >= 2 else None
+                    weekly_reports.append({
+                        "entity_id": f"{sch} · {grd}",
+                        "grade": str(grd),
+                        "school_name": str(sch),
+                        "scores_by_week": series,
+                        "avg_score": w_avg,
+                        "latest_score": present_vals[-1] if present_vals else None,
+                        "delta": delta,
+                        "assessments": int(len(sub)),
+                        "risk_level": "High Risk" if w_avg < 45 else ("Watchlist" if w_avg < 58 else "On Track"),
+                    })
+
+    # 6. Interactive performance heatmaps (Subject x Topic, Grade x Subject, Students x Topics)
+    def build_matrix(row_col: str, col_col: str, max_rows: int = 20, max_cols: int = 12, sort_rows_asc: bool = False) -> dict[str, Any]:
+        if df.empty or row_col not in df.columns or col_col not in df.columns:
+            return {"rows": [], "columns": []}
+        row_order = df.groupby(row_col)["percentage"].mean()
+        row_order = row_order.sort_values(ascending=sort_rows_asc).index.tolist()[:max_rows]
+        col_order = df.groupby(col_col)["percentage"].mean().sort_values(ascending=True).index.tolist()[:max_cols]
+        sub_df = df[df[row_col].isin(row_order) & df[col_col].isin(col_order)]
+        grouped = sub_df.groupby([row_col, col_col])["percentage"].agg(["mean", "count"]).reset_index()
+        lookup: dict[tuple[str, str], dict[str, Any]] = {}
+        for _, gr in grouped.iterrows():
+            lookup[(str(gr[row_col]), str(gr[col_col]))] = {
+                "value": round(float(gr["mean"]), 1),
+                "count": int(gr["count"]),
+            }
+        rows_out = []
+        for rk in row_order:
+            cells = []
+            for ck in col_order:
+                info = lookup.get((str(rk), str(ck)))
+                cells.append({
+                    "col": str(ck),
+                    "value": info["value"] if info else None,
+                    "count": info["count"] if info else 0,
+                })
+            rows_out.append({"row": str(rk), "cells": cells})
+        return {"rows": rows_out, "columns": [str(c) for c in col_order]}
+
+    heatmaps = {
+        "grade_subject": build_matrix("grade_display", "subject_display", max_rows=12, max_cols=10, sort_rows_asc=False),
+        "subject_topic": build_matrix("subject_display", "topic_display", max_rows=12, max_cols=10, sort_rows_asc=True),
+        "student_topic": build_matrix("student_id", "topic_display", max_rows=18, max_cols=8, sort_rows_asc=True) if has_student_id else {"rows": [], "columns": []},
+    }
+
+    # Weekly/chronological trend line for overall performance
+    trend_series = []
+    if has_date:
+        tdf = df.dropna(subset=["assessment_date"]).groupby("assessment_date").agg(
+            label=("period_label", "first"),
+            avg_score=("percentage", "mean"),
+            proficiency_rate=("percentage", lambda s: (s >= proficiency_threshold).mean() * 100.0),
+        ).sort_index()
+        for dt_key, tr in tdf.iterrows():
+            trend_series.append({
+                "date": str(dt_key)[:10],
+                "label": str(tr["label"])[:18],
+                "avg_score": round(float(tr["avg_score"]), 1),
+                "proficiency_rate": round(float(tr["proficiency_rate"]), 1),
+            })
+
+    return {
+        "empty": False,
+        "dataset": {
+            "id": dataset["id"],
+            "name": dataset["name"],
+            "source_type": dataset["source_type"],
+            "quality_score": dataset["quality_score"],
+        },
+        "catalog": catalog,
+        "filters": filters,
+        "schema_flags": schema_flags,
+        "kpis": {
+            "avg_score": avg_score,
+            "proficiency_rate": proficiency_rate,
+            "mastery_rate": mastery_rate,
+            "total_records": int(len(df)),
+            "unique_students": unique_students,
+            "entity_mode": risk_data["entity_mode"],
+            "high_risk_count": risk_data["counts"]["high_risk"],
+            "watchlist_count": risk_data["counts"]["watchlist"],
+            "on_track_count": risk_data["counts"]["on_track"],
+            "total_entities": risk_data["counts"]["total"],
+            "weakest_topic": weak_topics[0]["topic"] if weak_topics else "—",
+            "weakest_subject": weak_topics[0]["subject"] if weak_topics else "—",
+            "weakest_topic_score": weak_topics[0]["avg_score"] if weak_topics else 0.0,
+            "trend_delta": trend_delta,
+            "completeness_pct": completeness["overall_pct"],
+        },
+        "trend_series": trend_series,
+        "weekly": {
+            "cadence": date_cadence,
+            "note": cadence_note,
+            "weeks": weeks,
+            "reports": weekly_reports[:100],
+            "total_entities": len(weekly_reports),
+            "entity_mode": "student" if has_student_id else "group",
+        },
+        "weak_topics": weak_topics[:15],
+        "early_warnings": {
+            "counts": risk_data["counts"],
+            "profiles": risk_data["profiles"][:30],
+        },
+        "data_completeness": completeness,
+        "heatmaps": heatmaps,
+        "available_topics": sorted({str(t["topic"]) for t in weak_topics}),
     }
 
 

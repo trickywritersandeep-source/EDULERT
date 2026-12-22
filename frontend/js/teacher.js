@@ -78,6 +78,8 @@ const TeacherViews = (() => {
     const hasTrend = data.trend_series && data.trend_series.length > 0;
 
     container.innerHTML = `
+      ${App.renderCycleStrip("teacher")}
+
       <div class="info-banner teal">
         <div>
           <strong>Welcome back, ${UI.esc(state.user.name)}</strong>
@@ -86,7 +88,10 @@ const TeacherViews = (() => {
             ? `<b>${k.high_risk_count}</b> ${entityLabel.toLowerCase()} need early attention based on score trends and topic mastery.`
             : `All tracked ${entityLabel.toLowerCase()} are currently above the early-warning mark.`}
         </div>
-        <button class="btn btn-teal btn-sm" onclick="App.navigate('warnings')">Review Alerts</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" onclick="App.navigate('groups')">Group by Gap</button>
+          <button class="btn btn-teal btn-sm" onclick="App.navigate('warnings')">Review Alerts</button>
+        </div>
       </div>
 
       <div class="grid grid-kpi">
@@ -178,16 +183,40 @@ const TeacherViews = (() => {
         </div>
       </div>
 
-      <div class="card mt-18">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">Priority Early-Warning Alerts</h3>
-            <p class="card-subtitle">Plain-language explanations for why EDULERT recommends extra support. Click any item to open the full learning profile.</p>
+      <div class="grid grid-main-side mt-18">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Priority Early-Warning Alerts</h3>
+              <p class="card-subtitle">Plain-language explanations for why EDULERT recommends extra support. Click any item to open the full learning profile.</p>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick="App.navigate('warnings')">View All Alerts</button>
           </div>
-          <button class="btn btn-outline btn-sm" onclick="App.navigate('warnings')">View All Alerts</button>
+          <div class="alert-list">
+            ${data.top_alerts.slice(0, 5).map((p) => renderAlertCardHtml(p, true)).join("")}
+          </div>
         </div>
-        <div class="alert-list">
-          ${data.top_alerts.slice(0, 5).map((p) => renderAlertCardHtml(p, true)).join("")}
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Data Completeness Monitor</h3>
+              <p class="card-subtitle">Exact field availability in your class records (${data.data_completeness?.overall_pct ?? 0}% core completeness).</p>
+            </div>
+          </div>
+          <div class="completeness-list">
+            ${(data.data_completeness?.fields || []).map((f) => `
+              <div class="comp-row">
+                <span>${UI.esc(f.label)}</span>
+                <div class="comp-track"><div class="comp-fill ${f.status}" style="width:${f.pct}%"></div></div>
+                <span class="text-right" style="font-weight:700;font-size:12px;">${f.pct === 0 ? "—" : `${f.pct}%`}</span>
+              </div>
+            `).join("")}
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:10px;">
+            ${UI.esc(data.data_completeness?.note || "Missing fields are reported honestly and never invented.")}
+          </div>
+          <button type="button" class="btn btn-soft btn-sm btn-block mt-12" onclick="App.openCaseStudyModal()">See 100-Student Walkthrough</button>
         </div>
       </div>
     `;
@@ -1115,8 +1144,96 @@ const TeacherViews = (() => {
     }
   }
 
+  let lastGroups = [];
+
+  async function renderLearningGroups(container, state, threshold = 55) {
+    UI.loading(container, "Grouping students by shared learning gaps...");
+    const qs = UI.queryString({ ...state.filters, threshold });
+    const data = await API.get(`/api/teacher/learning-groups${qs}`);
+    lastGroups = data.groups || [];
+
+    container.innerHTML = `
+      <div class="info-banner teal">
+        <div>
+          <strong>Group Students by Common Learning Gaps</strong>
+          Instead of planning one-by-one, EDULERT groups learners who struggle with the same topic so you can run focused small-group practice sessions.
+          Showing <b>${data.total_groups}</b> group(s) covering <b>${data.total_flagged_learners}</b> ${data.entity_mode === "student" ? "students" : "class cohorts"} below <b>${threshold}%</b>.
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label for="grp-threshold" style="font-size:12px;font-weight:700;">Gap cutoff:</label>
+          <select id="grp-threshold" style="padding:5px 8px;border-radius:7px;border:1px solid var(--border-strong);background:#fff;">
+            ${[45, 50, 55, 60, 65].map((v) => `<option value="${v}" ${Number(threshold) === v ? "selected" : ""}>Below ${v}%</option>`).join("")}
+          </select>
+        </div>
+      </div>
+
+      ${lastGroups.length ? `
+        <div class="group-grid">
+          ${lastGroups.map((g, idx) => `
+            <div class="group-card sev-${g.severity.toLowerCase()}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div>
+                  <div class="muted" style="font-size:11px;font-weight:800;text-transform:uppercase;">${UI.esc(g.subject)} · ${UI.esc(g.grade || "Multiple Grades")}</div>
+                  <h3 style="font-size:16px;margin-top:2px;">${UI.esc(g.topic)}</h3>
+                </div>
+                <span class="badge ${g.severity === "HIGH" ? "badge-high" : (g.severity === "MEDIUM" ? "badge-watch" : "badge-ok")}">${g.severity}</span>
+              </div>
+              <div style="display:flex;gap:14px;font-size:12.5px;color:var(--text-secondary);">
+                <span><strong>${g.learner_count}</strong> ${data.entity_mode === "student" ? "students" : "cohorts"}</span>
+                <span>Avg: <strong>${g.avg_score}%</strong></span>
+                <span>${g.share_pct}% of tested</span>
+              </div>
+              <p style="margin:0;font-size:12.5px;color:var(--text-secondary);line-height:1.45;">${UI.esc(g.rationale)}</p>
+              <div class="group-members">
+                ${g.members.slice(0, 10).map((m) => `
+                  <span class="member-pill" ${data.entity_mode === "student" ? `style="cursor:pointer;" onclick="TeacherViews.openEntityDrawer('${UI.esc(m.student_id)}')"` : ""}>
+                    ${UI.esc(m.student_id)} (${m.avg_score}%)
+                  </span>
+                `).join("")}
+                ${g.learner_count > 10 ? `<span class="member-pill">+${g.learner_count - 10} more</span>` : ""}
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);background:var(--surface-alt);border-radius:8px;padding:8px 10px;">
+                <strong>Suggested activity:</strong> ${UI.esc((g.recommended_activities && g.recommended_activities[0]) || "Small-group guided revision")}
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" onclick="TeacherViews.openGroupIntervention(${idx})">
+                Create Group Support Plan
+              </button>
+            </div>
+          `).join("")}
+        </div>
+      ` : `
+        <div class="card empty-state">
+          <h3>No shared learning-gap groups below ${threshold}%</h3>
+          <p>Try raising the gap cutoff above, or reset your dashboard filters to inspect more classes.</p>
+        </div>
+      `}
+    `;
+
+    document.getElementById("grp-threshold").addEventListener("change", (e) => {
+      renderLearningGroups(container, state, Number(e.target.value));
+    });
+  }
+
+  function openGroupIntervention(idx) {
+    const g = lastGroups[idx];
+    if (!g) return;
+    openNewInterventionModal({
+      target_type: "class",
+      target_label: `${g.topic} Group (${g.learner_count} learners)`,
+      grade: g.grade,
+      school_id: g.school_id,
+      region: g.region,
+      subject: g.subject,
+      topic: g.topic,
+      activity_title: (g.recommended_activities && g.recommended_activities[0]) || `Small-Group Practice: ${g.topic}`,
+      baseline_score: g.avg_score,
+    });
+  }
+
   return {
     renderOverview,
+    renderLearningGroups,
+    openGroupIntervention,
     renderClasses,
     renderWarnings,
     renderPredictions,

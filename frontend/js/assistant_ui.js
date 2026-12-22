@@ -134,7 +134,7 @@ const AssistantUI = (() => {
           <strong>${UI.esc(status.mode_label)}</strong>
           ${status.external_llm_configured
             ? "External LLM responses are strictly grounded in your role-scoped database statistics. API keys remain secured on the server."
-            : "No external LLM API key is configured on this server, so EDULERT runs its transparent Analytics-Grounded Fallback — answering directly from your live database, Gap Radar, Predictive Risk, Planner, and Tracker modules with zero fabricated numbers."}
+            : "No external LLM API key is configured on this server, so EDULERT runs its transparent Analytics-Grounded Fallback — answering directly from your live database, Class Management, Overall Analysis, Predictive Risk, and Tracker modules with zero fabricated numbers."}
         </div>
         <span class="badge ${isAdmin ? "badge-progress" : "badge-ok"}">${isAdmin ? "Admin Scope" : "Teacher Scope"}</span>
       </div>

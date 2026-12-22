@@ -22,9 +22,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .analytics import (
+    compute_class_management_view,
     compute_dashboard_summary,
+    compute_learning_gap_groups,
+    compute_overall_analysis,
     compute_risk_profiles,
     compute_student_detail,
+    compute_student_portal_overview,
     detect_faculty_training_alerts,
     get_filter_options,
     ingest_dataframe,
@@ -219,6 +223,12 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     return user
 
 
+def require_educator(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    if user["role"] not in ("teacher", "admin"):
+        raise HTTPException(status_code=403, detail="Teacher or Administrator access is required for this resource.")
+    return user
+
+
 # ---------------------------------------------------------------------------
 # Pydantic Schemas
 # ---------------------------------------------------------------------------
@@ -229,7 +239,7 @@ class LoginRequest(BaseModel):
 
 
 class DemoLoginRequest(BaseModel):
-    role: str = Field(..., pattern="^(teacher|admin)$")
+    role: str = Field(..., pattern="^(teacher|admin|student)$")
 
 
 class RevalidateRequest(BaseModel):
@@ -377,12 +387,13 @@ class UserCreate(BaseModel):
     name: str
     email: str
     password: str = "edulert123"
-    role: str = Field(..., pattern="^(teacher|admin)$")
+    role: str = Field(..., pattern="^(teacher|admin|student)$")
     title: str = ""
     school_ids: list[str] = Field(default_factory=list)
     grades: list[str] = Field(default_factory=list)
     subjects: list[str] = Field(default_factory=list)
     region: str = ""
+    student_id: str = ""
 
 
 class UserUpdate(BaseModel):
@@ -393,6 +404,7 @@ class UserUpdate(BaseModel):
     grades: list[str] | None = None
     subjects: list[str] | None = None
     region: str | None = None
+    student_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +455,12 @@ def login(payload: LoginRequest, request: Request):
 
 @app.post("/api/auth/demo-login")
 def demo_login(payload: DemoLoginRequest):
-    email = "teacher@edulert.demo" if payload.role == "teacher" else "admin@edulert.demo"
+    email_map = {
+        "teacher": "teacher@edulert.demo",
+        "admin": "admin@edulert.demo",
+        "student": "student@edulert.demo",
+    }
+    email = email_map[payload.role]
     with get_db() as conn:
         row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
         if not row:
@@ -479,7 +496,7 @@ def me(user: dict[str, Any] = Depends(get_current_user)):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/dashboard/filters")
-def dashboard_filters(user: dict[str, Any] = Depends(get_current_user)):
+def dashboard_filters(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -493,6 +510,7 @@ def dashboard_summary(
     region: str = Query("all"),
     school_id: str = Query("all"),
     grade: str = Query("all"),
+    section: str = Query("all"),
     subject: str = Query("all"),
     topic: str = Query("all"),
     academic_year: str = Query("all"),
@@ -500,12 +518,13 @@ def dashboard_summary(
     proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
     mastery_threshold: float = Query(75.0, ge=20.0, le=100.0),
     at_risk_threshold: float = Query(45.0, ge=5.0, le=90.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
         "school_id": school_id,
         "grade": grade,
+        "section": section,
         "subject": subject,
         "topic": topic,
         "academic_year": academic_year,
@@ -532,6 +551,7 @@ def list_risk_profiles(
     region: str = Query("all"),
     school_id: str = Query("all"),
     grade: str = Query("all"),
+    section: str = Query("all"),
     subject: str = Query("all"),
     topic: str = Query("all"),
     academic_year: str = Query("all"),
@@ -539,12 +559,13 @@ def list_risk_profiles(
     search: str = Query(""),
     proficiency_threshold: float = Query(50.0),
     at_risk_threshold: float = Query(45.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
         "school_id": school_id,
         "grade": grade,
+        "section": section,
         "subject": subject,
         "topic": topic,
         "academic_year": academic_year,
@@ -591,7 +612,7 @@ def list_risk_profiles(
 def entity_detail(
     entity_id: str,
     proficiency_threshold: float = Query(50.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     with get_db() as conn:
         ds = get_active_dataset(conn)
@@ -626,7 +647,7 @@ def intelligence_gap_radar(
     assessment_name: str = Query("all"),
     academic_year: str = Query("all"),
     proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
@@ -654,7 +675,7 @@ def intelligence_performance(
     assessment_name: str = Query("all"),
     academic_year: str = Query("all"),
     proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
@@ -683,7 +704,7 @@ def intelligence_predictive_risk(
     proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
     at_risk_threshold: float = Query(50.0, ge=15.0, le=90.0),
     model: str = Query("auto", pattern="^(auto|logistic_regression|random_forest|rule_based)$"),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
@@ -716,7 +737,7 @@ def faculty_alerts(
     proficiency_threshold: float = Query(50.0),
     struggling_pct_trigger: float = Query(45.0, ge=20.0, le=90.0),
     min_learners: int = Query(4, ge=2, le=50),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
@@ -765,7 +786,7 @@ def faculty_alerts(
 # ---------------------------------------------------------------------------
 
 @app.get("/api/faculty-training")
-def list_faculty_training(user: dict[str, Any] = Depends(get_current_user)):
+def list_faculty_training(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -870,7 +891,7 @@ def delete_faculty_training(plan_id: int, user: dict[str, Any] = Depends(require
 @app.get("/api/remarks")
 def list_remarks(
     student_id: str | None = Query(default=None),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     with get_db() as conn:
         ds = get_active_dataset(conn)
@@ -892,7 +913,7 @@ def list_remarks(
 
 
 @app.post("/api/remarks")
-def create_remark(payload: RemarkCreate, user: dict[str, Any] = Depends(get_current_user)):
+def create_remark(payload: RemarkCreate, user: dict[str, Any] = Depends(require_educator)):
     if not payload.remark.strip():
         raise HTTPException(status_code=400, detail="Remark text cannot be empty.")
     with get_db() as conn:
@@ -927,7 +948,7 @@ def create_remark(payload: RemarkCreate, user: dict[str, Any] = Depends(get_curr
 
 
 @app.delete("/api/remarks/{remark_id}")
-def delete_remark(remark_id: int, user: dict[str, Any] = Depends(get_current_user)):
+def delete_remark(remark_id: int, user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         existing = conn.execute("SELECT * FROM teacher_remarks WHERE id = ?", (remark_id,)).fetchone()
         if not existing:
@@ -952,7 +973,7 @@ def planner_recommendations(
     priority: str = Query("all"),
     proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
     include_rejected: bool = Query(False),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {
         "region": region,
@@ -979,7 +1000,7 @@ def planner_recommendations(
 @app.post("/api/planner/recommendations/reject")
 def reject_recommendation(
     payload: RecommendationRejectRequest,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     with get_db() as conn:
         ds = get_active_dataset(conn)
@@ -998,7 +1019,7 @@ def reject_recommendation(
 
 
 @app.delete("/api/planner/recommendations/reject/{rec_key:path}")
-def restore_recommendation(rec_key: str, user: dict[str, Any] = Depends(get_current_user)):
+def restore_recommendation(rec_key: str, user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -1017,7 +1038,7 @@ def restore_recommendation(rec_key: str, user: dict[str, Any] = Depends(get_curr
 def list_interventions(
     status: str = Query("all"),
     priority: str = Query("all"),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     with get_db() as conn:
         ds = get_active_dataset(conn)
@@ -1086,7 +1107,7 @@ def list_interventions(
 
 
 @app.post("/api/interventions")
-def create_intervention(payload: InterventionCreate, user: dict[str, Any] = Depends(get_current_user)):
+def create_intervention(payload: InterventionCreate, user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -1161,7 +1182,7 @@ def create_intervention(payload: InterventionCreate, user: dict[str, Any] = Depe
 def update_intervention(
     intervention_id: int,
     payload: InterventionUpdate,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     with get_db() as conn:
         existing = conn.execute("SELECT * FROM interventions WHERE id = ?", (intervention_id,)).fetchone()
@@ -1205,7 +1226,7 @@ def update_intervention(
 
 
 @app.delete("/api/interventions/{intervention_id}")
-def delete_intervention(intervention_id: int, user: dict[str, Any] = Depends(get_current_user)):
+def delete_intervention(intervention_id: int, user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         existing = conn.execute("SELECT * FROM interventions WHERE id = ?", (intervention_id,)).fetchone()
         if not existing:
@@ -1226,17 +1247,17 @@ class AssistantChatRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/assistant/status")
-def assistant_status(user: dict[str, Any] = Depends(get_current_user)):
+def assistant_status(user: dict[str, Any] = Depends(require_educator)):
     return get_llm_status()
 
 
 @app.get("/api/assistant/prompts")
-def assistant_prompts(user: dict[str, Any] = Depends(get_current_user)):
+def assistant_prompts(user: dict[str, Any] = Depends(require_educator)):
     return {"role": user["role"], "prompts": get_suggested_prompts(user["role"])}
 
 
 @app.get("/api/assistant/history")
-def assistant_history(user: dict[str, Any] = Depends(get_current_user)):
+def assistant_history(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -1265,7 +1286,7 @@ def assistant_history(user: dict[str, Any] = Depends(get_current_user)):
 
 
 @app.post("/api/assistant/chat")
-def assistant_chat(payload: AssistantChatRequest, user: dict[str, Any] = Depends(get_current_user)):
+def assistant_chat(payload: AssistantChatRequest, user: dict[str, Any] = Depends(require_educator)):
     msg = (payload.message or "").strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
@@ -1296,7 +1317,7 @@ def assistant_chat(payload: AssistantChatRequest, user: dict[str, Any] = Depends
 
 
 @app.delete("/api/assistant/history")
-def assistant_clear_history(user: dict[str, Any] = Depends(get_current_user)):
+def assistant_clear_history(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if ds:
@@ -1318,7 +1339,7 @@ def get_improvement_tracker(
     grade: str = Query("all"),
     subject: str = Query("all"),
     topic: str = Query("all"),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     filters = {"region": region, "school_id": school_id, "grade": grade, "subject": subject, "topic": topic}
     with get_db() as conn:
@@ -1329,7 +1350,7 @@ def get_improvement_tracker(
 
 
 @app.get("/api/tracker/followup-template")
-def download_followup_template(user: dict[str, Any] = Depends(get_current_user)):
+def download_followup_template(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -1345,7 +1366,7 @@ def download_followup_template(user: dict[str, Any] = Depends(get_current_user))
 @app.post("/api/tracker/upload-followup")
 async def upload_followup_csv(
     file: UploadFile = File(...),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_educator),
 ):
     raw_bytes = await file.read()
     if not raw_bytes:
@@ -1439,7 +1460,7 @@ def delete_snapshot(snap_id: int, user: dict[str, Any] = Depends(require_admin))
 # ---------------------------------------------------------------------------
 
 @app.get("/api/datasets")
-def list_datasets(user: dict[str, Any] = Depends(get_current_user)):
+def list_datasets(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         if user["role"] == "admin":
             rows = conn.execute("SELECT * FROM datasets ORDER BY is_active DESC, id DESC").fetchall()
@@ -1691,8 +1712,8 @@ def create_user(payload: UserCreate, user: dict[str, Any] = Depends(require_admi
             raise HTTPException(status_code=409, detail="A user with this email already exists.")
         cur = conn.execute(
             """
-            INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, is_demo, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 payload.name.strip(),
@@ -1704,6 +1725,7 @@ def create_user(payload: UserCreate, user: dict[str, Any] = Depends(require_admi
                 json.dumps(payload.grades),
                 json.dumps(payload.subjects),
                 payload.region.strip(),
+                payload.student_id.strip(),
                 utc_now(),
             ),
         )
@@ -1720,7 +1742,7 @@ def update_user(user_id: int, payload: UserUpdate, user: dict[str, Any] = Depend
         updates: dict[str, Any] = {}
         if payload.name is not None:
             updates["name"] = payload.name.strip()
-        if payload.role in ("teacher", "admin"):
+        if payload.role in ("teacher", "admin", "student"):
             updates["role"] = payload.role
         if payload.title is not None:
             updates["title"] = payload.title.strip()
@@ -1732,6 +1754,8 @@ def update_user(user_id: int, payload: UserUpdate, user: dict[str, Any] = Depend
             updates["subjects_json"] = json.dumps(payload.subjects)
         if payload.region is not None:
             updates["region"] = payload.region.strip()
+        if payload.student_id is not None:
+            updates["student_id"] = payload.student_id.strip()
         if updates:
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(f"UPDATE users SET {set_clause} WHERE id = ?", (*updates.values(), user_id))
@@ -1758,7 +1782,7 @@ def delete_user(user_id: int, user: dict[str, Any] = Depends(require_admin)):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/export/risk-report")
-def export_risk_report(user: dict[str, Any] = Depends(get_current_user)):
+def export_risk_report(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
@@ -1784,7 +1808,7 @@ def export_risk_report(user: dict[str, Any] = Depends(get_current_user)):
 
 
 @app.get("/api/export/interventions")
-def export_interventions(user: dict[str, Any] = Depends(get_current_user)):
+def export_interventions(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if ds:
@@ -1819,7 +1843,7 @@ def export_interventions(user: dict[str, Any] = Depends(get_current_user)):
 
 
 @app.get("/api/export/faculty-alerts")
-def export_faculty_alerts(user: dict[str, Any] = Depends(get_current_user)):
+def export_faculty_alerts(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         df = load_filtered_df(conn, ds["id"], user=user, respect_teacher_scope=(user["role"] == "teacher")) if ds else None
@@ -1837,3 +1861,208 @@ def export_faculty_alerts(user: dict[str, Any] = Depends(get_current_user)):
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="edulert_faculty_alerts.csv"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Class Management (Class 10: 10-A..10-D) & Consolidated Overall Analysis
+# ---------------------------------------------------------------------------
+
+@app.get("/api/classes/overview")
+def classes_overview(
+    region: str = Query("all"),
+    school_id: str = Query("all"),
+    grade: str = Query("all"),
+    section: str = Query("all"),
+    subject: str = Query("all"),
+    topic: str = Query("all"),
+    academic_year: str = Query("all"),
+    proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
+    user: dict[str, Any] = Depends(require_educator),
+):
+    filters = {
+        "region": region,
+        "school_id": school_id,
+        "grade": grade,
+        "section": section,
+        "subject": subject,
+        "topic": topic,
+        "academic_year": academic_year,
+    }
+    with get_db() as conn:
+        ds = get_active_dataset(conn)
+        if not ds:
+            raise HTTPException(status_code=404, detail="No active dataset.")
+        return compute_class_management_view(
+            conn, ds, user, filters=filters, proficiency_threshold=proficiency_threshold
+        )
+
+
+@app.get("/api/analysis/consolidated")
+def consolidated_overall_analysis(
+    region: str = Query("all"),
+    school_id: str = Query("all"),
+    grade: str = Query("all"),
+    section: str = Query("all"),
+    subject: str = Query("all"),
+    topic: str = Query("all"),
+    academic_year: str = Query("all"),
+    proficiency_threshold: float = Query(50.0, ge=10.0, le=95.0),
+    at_risk_threshold: float = Query(45.0, ge=5.0, le=90.0),
+    user: dict[str, Any] = Depends(require_educator),
+):
+    filters = {
+        "region": region,
+        "school_id": school_id,
+        "grade": grade,
+        "section": section,
+        "subject": subject,
+        "topic": topic,
+        "academic_year": academic_year,
+    }
+    with get_db() as conn:
+        ds = get_active_dataset(conn)
+        if not ds:
+            raise HTTPException(status_code=404, detail="No active dataset.")
+        return compute_overall_analysis(
+            conn,
+            ds,
+            user,
+            filters=filters,
+            proficiency_threshold=proficiency_threshold,
+            at_risk_threshold=at_risk_threshold,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Teacher Learning-Gap Groups (Slide 4)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/teacher/learning-groups")
+def teacher_learning_groups(
+    region: str = Query("all"),
+    school_id: str = Query("all"),
+    grade: str = Query("all"),
+    section: str = Query("all"),
+    subject: str = Query("all"),
+    topic: str = Query("all"),
+    academic_year: str = Query("all"),
+    threshold: float = Query(55.0, ge=25.0, le=80.0),
+    user: dict[str, Any] = Depends(require_educator),
+):
+    filters = {
+        "region": region,
+        "school_id": school_id,
+        "grade": grade,
+        "section": section,
+        "subject": subject,
+        "topic": topic,
+        "academic_year": academic_year,
+    }
+    with get_db() as conn:
+        ds = get_active_dataset(conn)
+        if not ds:
+            raise HTTPException(status_code=404, detail="No active dataset.")
+        df = load_filtered_df(
+            conn,
+            ds["id"],
+            filters=filters,
+            user=user,
+            respect_teacher_scope=(user["role"] == "teacher"),
+        )
+        return compute_learning_gap_groups(df, ds["schema_flags"], proficiency_threshold=threshold)
+
+
+# ---------------------------------------------------------------------------
+# Student Portal Endpoints (Slide 4 — strictly self-scoped)
+# ---------------------------------------------------------------------------
+
+class StudentAssistantRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=600)
+
+
+@app.get("/api/student/overview")
+def student_overview(user: dict[str, Any] = Depends(get_current_user)):
+    sid = (user.get("student_id") or "").strip()
+    if user["role"] != "student":
+        raise HTTPException(status_code=403, detail="Student Portal is only for student accounts.")
+    if not sid:
+        raise HTTPException(status_code=400, detail="No Student ID is linked to this account yet. Ask an administrator to link your ID.")
+    with get_db() as conn:
+        ds = get_active_dataset(conn)
+        if not ds:
+            return {"empty": True, "student_id": sid, "message": "No dataset is currently loaded."}
+        return compute_student_portal_overview(conn, ds, sid)
+
+
+@app.post("/api/student/assistant")
+def student_assistant(payload: StudentAssistantRequest, user: dict[str, Any] = Depends(get_current_user)):
+    sid = (user.get("student_id") or "").strip()
+    if user["role"] != "student" or not sid:
+        raise HTTPException(status_code=403, detail="Student access required.")
+    with get_db() as conn:
+        ds = get_active_dataset(conn)
+        if not ds:
+            return {"answer": "No assessment dataset is loaded right now.", "tag": "Data Status"}
+        overview = compute_student_portal_overview(conn, ds, sid)
+    if overview.get("empty"):
+        return {"answer": overview["message"], "tag": "Data Status"}
+
+    q = payload.question.lower().strip()
+    st = overview["student"]
+    focus = overview["focus_topics"]
+    subjects = overview["subject_stats"]
+    interventions = overview["interventions"]
+
+    if "attendance" in q:
+        return {
+            "answer": "Attendance records are not included in this dataset, so I cannot report an attendance rate. I never guess or invent missing data.",
+            "tag": "Honest Data Check",
+        }
+    if any(k in q for k in ("other student", "rank", "classmate", "who scored", "friend")):
+        return {
+            "answer": f"For your privacy and your classmates' privacy, I can only share your own progress ({st['overall_avg']}% average) compared with the anonymous grade average ({st['peer_avg'] if st['peer_avg'] is not None else 'N/A'}%).",
+            "tag": "Privacy Notice",
+        }
+    if any(k in q for k in ("weak", "focus", "improve", "struggl", "gap", "topic", "practice")):
+        if not focus:
+            return {
+                "answer": f"Great work! None of your recorded topics are currently flagged below 62%. Your lowest topic is {st['focus_topic']} ({st['focus_score']}%), which you can keep sharp with light review.",
+                "tag": "Actual Data",
+            }
+        lines = [f"- **{t['topic']}** ({t['subject']}): {t['avg_score']}% — try: {t['practice_tips'][0]}" for t in focus[:3]]
+        return {
+            "answer": "Here are the top topics to focus on next (based strictly on your recorded marks):\n" + "\n".join(lines),
+            "tag": "Personal Focus Guide",
+        }
+    if any(k in q for k in ("strong", "best", "good")):
+        top = subjects[-1] if subjects else None
+        msg = f"Your strongest subject right now is **{top['subject']}** at **{top['avg_score']}%** across {top['assessments']} recorded assessments. Keep building on that momentum!" if top else "No subject records found yet."
+        return {"answer": msg, "tag": "Actual Data"}
+    if any(k in q for k in ("trend", "progress", "predict", "next", "forecast")):
+        delta_txt = f"up {st['recent_delta']} pts" if st["recent_delta"] > 0 else (f"down {abs(st['recent_delta'])} pts" if st["recent_delta"] < 0 else "steady")
+        return {
+            "answer": f"Your overall average is **{st['overall_avg']}%** ({delta_txt} from your first recorded assessment). Our simple trend estimate for your next assessment is **{st['predicted_next']}%** (confidence: {st['confidence']}). Small daily practice on **{st['focus_topic']}** can lift this further!",
+            "tag": "Actual Data + Estimate",
+        }
+    if any(k in q for k in ("plan", "support", "activity", "homework", "intervention", "teacher")):
+        if not interventions:
+            top_tip = focus[0]["practice_tips"][0] if focus else "Review your latest assessment mistakes and try 5 short practice questions."
+            return {
+                "answer": f"No formal support plan is logged for you yet. In the meantime, a great starting step is: **{top_tip}**",
+                "tag": "Suggested Practice",
+            }
+        lines = [f"- **{i['activity_title']}** ({i['topic'] or i['subject']}) — Status: {i['status'].replace('_', ' ').title()}" for i in interventions[:4]]
+        return {
+            "answer": "Here are the support activities shared for you:\n" + "\n".join(lines),
+            "tag": "Your Support Plan",
+        }
+
+    return {
+        "answer": (
+            f"Hi! You currently average **{st['overall_avg']}%** across **{st['total_assessments']}** assessments "
+            f"(grade average: {st['peer_avg'] if st['peer_avg'] is not None else 'N/A'}%). "
+            f"Your strongest subject is **{st['strongest_subject']}** ({st['strongest_score']}%) and your best next focus topic is **{st['focus_topic']}** ({st['focus_score']}%). "
+            "Ask me about *weak topics*, *practice tips*, *my trend*, *strongest subject*, or *my support plan*."
+        ),
+        "tag": "Actual Data",
+    }

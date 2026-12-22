@@ -32,33 +32,43 @@
 
       <h1 class="hero-title">Predict Early.<br/>Identify Gaps.<br/><span>Improve Learning.</span></h1>
       <p class="hero-desc">
-        An AI-assisted early-warning platform designed for ordinary teachers and educational administrators.
-        Spot learning difficulties before exams, understand the plain-language reasons behind them, and turn
-        every alert into measurable classroom action.
+        Some students master Differentiation but get stuck on the Chain Rule; others handle Matrices yet struggle with Integration.
+        EDULERT helps teachers, administrators, and students spot exact topic gaps early, understand why, and measure whether support works.
       </p>
 
-      <div class="feature-list">
+      <div class="topic-chip-row" aria-label="Example topics">
+        <span class="topic-chip med">Differentiation</span>
+        <span class="topic-chip high">Integration</span>
+        <span class="topic-chip low">Matrices</span>
+      </div>
+
+      <div class="feature-list" style="margin-top:22px;">
         <div class="feature-item">
-          <div class="feature-dot teal"></div>
+          <div class="feature-dot blue"></div>
           <div>
-            <strong>Explainable Early Warnings</strong>
-            <span>See exactly why a student, topic, or class was flagged — no confusing black-box scores.</span>
+            <strong>Class-Wise Analysis &amp; Why-Risk AI</strong>
+            <span>Inspect Class 10 sections, weekly reports, heatmaps, and plain-language risk reasons.</span>
           </div>
         </div>
         <div class="feature-item">
           <div class="feature-dot amber"></div>
           <div>
-            <strong>Individual vs. Systemic Gaps</strong>
-            <span>Distinguish personal tutoring needs from class-wide faculty training opportunities.</span>
+            <strong>Smart Interventions &amp; Faculty Training Signal</strong>
+            <span>Separates individual support needs from class-wide faculty development opportunities.</span>
           </div>
         </div>
         <div class="feature-item">
-          <div class="feature-dot blue"></div>
+          <div class="feature-dot teal"></div>
           <div>
-            <strong>Flexible Data &amp; What-If Simulator</strong>
-            <span>Upload CSV or Excel files with missing-value validation and project policy impact live.</span>
+            <strong>Student, Teacher &amp; Admin Portals · Tier-3 Friendly</strong>
+            <span>Includes low-bandwidth Lite Mode, high-contrast view, and honest missing-data reporting.</span>
           </div>
         </div>
+      </div>
+
+      <div class="login-quick-links">
+        <button type="button" class="login-pill-btn" onclick="App.openWorkflowModal()">See 8-Step How It Works</button>
+        <button type="button" class="login-pill-btn" onclick="App.openCaseStudyModal()">View 100-Student Example</button>
       </div>
 
       <div class="login-trust-note">
@@ -90,6 +100,13 @@
                 <span>Dr. Ananya Rao · All Regions</span>
               </div>
             </button>
+            <button type="button" class="demo-role-btn student" id="btn-demo-student">
+              <div class="demo-role-icon">S</div>
+              <div class="demo-role-text">
+                <strong>Explore as Student</strong>
+                <span>Aarav Patel (STU-0033) · Grade 6</span>
+              </div>
+            </button>
           </div>
         </div>
 
@@ -111,7 +128,7 @@
         <div class="demo-creds">
           <span>Demo password: <code>edulert123</code></span>
           <span>·</span>
-          <span><code>teacher@edulert.demo</code> / <code>admin@edulert.demo</code></span>
+          <span><code>teacher@</code> / <code>admin@</code> / <code>student@edulert.demo</code></span>
         </div>
       </div>
     </div>
@@ -142,9 +159,13 @@
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main navigation"></nav>
 
       <div class="sidebar-footer">
+        <div class="sidebar-help-row">
+          <button type="button" class="sidebar-mini-btn" onclick="App.openWorkflowModal()" title="How EDULERT Works (8 steps)">8-Step Cycle</button>
+          <button type="button" class="sidebar-mini-btn" onclick="App.openCaseStudyModal()" title="Illustrative 100-student example">Case Example</button>
+        </div>
         <div class="quick-switch">
           <button type="button" id="btn-quick-switch" class="btn-switch" title="Switch demo role">
-            Switch to Admin View
+            Switch Portal
           </button>
         </div>
         <div class="user-card">
@@ -177,6 +198,28 @@
             <span id="dataset-badge-label">DEMO DATA</span>
             <span class="badge-sep">·</span>
             <span id="dataset-badge-name" class="badge-name">Loading...</span>
+          </div>
+          <div class="a11y-wrap">
+            <button type="button" id="btn-a11y-toggle" class="btn btn-outline btn-sm" title="Accessibility &amp; Tier-3 Lite Mode">
+              <span aria-hidden="true">Aa</span>
+              <span class="hide-sm">Access</span>
+            </button>
+            <div id="a11y-popover" class="a11y-popover hidden" role="region" aria-label="Accessibility settings">
+              <h4>Accessibility &amp; Tier-3 Mode</h4>
+              <p>Designed for readability and low-bandwidth / older devices.</p>
+              <label class="a11y-toggle">
+                <span>Larger Readable Text</span>
+                <input type="checkbox" id="chk-a11y-large" />
+              </label>
+              <label class="a11y-toggle">
+                <span>High Contrast Mode</span>
+                <input type="checkbox" id="chk-a11y-contrast" />
+              </label>
+              <label class="a11y-toggle">
+                <span>Lite / Low-Bandwidth Mode</span>
+                <input type="checkbox" id="chk-a11y-lite" />
+              </label>
+            </div>
           </div>
           <button type="button" id="btn-refresh" class="btn btn-outline btn-sm" title="Refresh analytics">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -230,9 +273,10 @@
   <script src="/static/js/api.js"></script>
   <script src="/static/js/charts.js"></script>
   <script src="/static/js/teacher.js"></script>
+  <script src="/static/js/student.js"></script>
   <script src="/static/js/admin.js"></script>
+  <script src="/static/js/class_analysis.js"></script>
   <script src="/static/js/analytics_ui.js"></script>
-  <script src="/static/js/planner_ui.js"></script>
   <script src="/static/js/tracker_ui.js"></script>
   <script src="/static/js/assistant_ui.js"></script>
   <script src="/static/js/app.js"></script>

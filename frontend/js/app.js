@@ -14,42 +14,51 @@ const App = (() => {
   };
 
   const TEACHER_NAV = [
-    { group: "Classroom Insights", items: [
-      { id: "overview", label: "Dashboard Overview", icon: "home", title: "Teacher Dashboard", subtitle: "Predict Early. Identify Gaps. Improve Learning.", showFilters: true },
-      { id: "gap-radar", label: "Learning Gap Radar", icon: "alert", title: "Learning Gap Radar", subtitle: "Weak subjects, topics, and competencies classified by severity.", showFilters: true },
-      { id: "performance", label: "Performance Analytics", icon: "trend", title: "Performance Analytics", subtitle: "Compare grades, subjects, schools, and trends across assessments.", showFilters: true },
-      { id: "risk-lab", label: "Predictive Risk Lab", icon: "shield", title: "Predictive Risk Analysis", subtitle: "ML vs. rule-based risk evaluation with Why-Risk evidence.", showFilters: true },
-      { id: "classes", label: "My Classes & Students", icon: "users", title: "My Classes & Learners", subtitle: "Inspect performance, weak topics, and individual progress histories.", showFilters: true },
-      { id: "warnings", label: "Early Warnings & Gaps", icon: "alert", title: "Early Warnings & Learning Gaps", subtitle: "Plain-language alerts with recommended classroom activities.", showFilters: true },
-      { id: "predictions", label: "Score Forecasts", icon: "trend", title: "Next-Assessment Predictions", subtitle: "Transparent trend forecasts with confidence ratings.", showFilters: true },
+    { group: "Class-Wise Analysis", items: [
+      { id: "overall-analysis", label: "Overall Analysis", icon: "home", title: "Overall Analysis Dashboard", subtitle: "Average performance, weekly reports, weakest topics, warnings, completeness & heatmap.", showFilters: true },
+      { id: "class-management", label: "Class Management", icon: "users", title: "Class Management — Class 10 & Sections", subtitle: "Select sections (10-A, 10-B, 10-C, 10-D), subjects, and topic-wise analysis.", showFilters: true },
+      { id: "groups", label: "Gap-Based Groups", icon: "users", title: "Group Students by Learning Gap", subtitle: "Learners automatically grouped by shared weak topics for targeted teaching.", showFilters: true },
+      { id: "classes", label: "Students & Histories", icon: "users", title: "My Classes & Learners", subtitle: "Inspect individual histories, weak topics, and progress notes.", showFilters: true },
     ]},
-    { group: "Action Tracking", items: [
-      { id: "planner", label: "Smart Intervention Planner", icon: "award", title: "Smart Intervention Planner", subtitle: "Accept, customize, and track gap-linked teaching interventions.", showFilters: true },
-      { id: "tracker", label: "Improvement Tracker", icon: "trend", title: "Learning Improvement Tracker", subtitle: "Observed before-and-after progress and intervention effectiveness.", showFilters: true },
+    { group: "Early Warnings & AI", items: [
+      { id: "risk-lab", label: "Predictive & Why-Risk AI", icon: "shield", title: "Predictive Risk & Why-Risk AI", subtitle: "ML vs. rule-based risk evaluation with plain-language evidence.", showFilters: true },
+      { id: "warnings", label: "Early Warnings", icon: "alert", title: "Early Warnings & Alerts", subtitle: "Plain-language alerts with recommended classroom activities.", showFilters: true },
+      { id: "predictions", label: "Score Forecasts", icon: "trend", title: "Next-Assessment Forecasts", subtitle: "Transparent trend forecasts with confidence ratings.", showFilters: true },
+    ]},
+    { group: "Tracking & Assistant", items: [
+      { id: "tracker", label: "Improvement Tracker", icon: "check", title: "Learning Improvement Tracker", subtitle: "Check before-and-after results to see if support helped.", showFilters: true },
+      { id: "interventions", label: "Plans & Remarks Log", icon: "check", title: "Interventions & Progress Remarks", subtitle: "Track support logs and add teacher feedback.", showFilters: false },
       { id: "assistant", label: "AI Assistant", icon: "shield", title: "AI Educational Assistant", subtitle: "Ask evidence-grounded questions about your authorised classes.", showFilters: false },
-      { id: "interventions", label: "Interventions & Remarks", icon: "check", title: "Interventions & Progress Remarks", subtitle: "Track support plans and follow-up assessment outcomes.", showFilters: false },
+    ]},
+  ];
+
+  const STUDENT_NAV = [
+    { group: "My Learning Portal", items: [
+      { id: "student-home", label: "My Dashboard", icon: "home", title: "My Learning Dashboard", subtitle: "See your strengths, progress trend, and best next focus topic.", showFilters: false },
+      { id: "student-topics", label: "Topics to Practice", icon: "alert", title: "Topics to Practice", subtitle: "Exact topics ranked by priority with practical study tips.", showFilters: false },
+      { id: "student-plan", label: "My Support Plan", icon: "check", title: "My Support Plan & Feedback", subtitle: "Extra activities and teacher feedback shared with you.", showFilters: false },
+      { id: "student-helper", label: "Study Helper", icon: "shield", title: "Personal Study Helper", subtitle: "Ask questions about your own progress and practice tips.", showFilters: false },
     ]},
   ];
 
   const ADMIN_NAV = [
-    { group: "System Overview", items: [
-      { id: "overview", label: "Executive Dashboard", icon: "home", title: "Administrator Dashboard", subtitle: "Monitor schools, regions, early warnings, and learning outcomes.", showFilters: true },
-      { id: "gap-radar", label: "Learning Gap Radar", icon: "alert", title: "Learning Gap Radar", subtitle: "Weak subjects, topics, and competencies classified by severity.", showFilters: true },
-      { id: "performance", label: "Performance Analytics", icon: "trend", title: "Performance Analytics", subtitle: "Compare grades, subjects, schools, regions, and trends.", showFilters: true },
-      { id: "risk-lab", label: "Predictive Risk Lab", icon: "shield", title: "Predictive Risk Analysis", subtitle: "ML vs. rule-based risk evaluation with Why-Risk evidence.", showFilters: true },
-      { id: "regions", label: "Regions & Schools", icon: "globe", title: "Regions, Schools & Classes", subtitle: "Compare subject-wise and geographic performance.", showFilters: true },
-      { id: "faculty", label: "Faculty Training Alerts", icon: "award", title: "Faculty Training Recommendations", subtitle: "Identify classes where many learners struggle with the same subject.", showFilters: true },
+    { group: "Class-Wise & System Overview", items: [
+      { id: "overall-analysis", label: "Overall Analysis", icon: "home", title: "Overall Analysis Dashboard", subtitle: "Consolidated class-wise averages, weekly reports, weakest topics, warnings & heatmap.", showFilters: true },
+      { id: "class-management", label: "Class Management", icon: "users", title: "Class Management — Class 10 & Sections", subtitle: "Select sections (10-A, 10-B, 10-C, 10-D), subjects, and topic-wise analysis.", showFilters: true },
+      { id: "overview", label: "Executive Summary", icon: "home", title: "Administrator Summary", subtitle: "Monitor regions, equity, data completeness, and learning outcomes.", showFilters: true },
+      { id: "regions", label: "Regions & Schools", icon: "globe", title: "Regions, Schools & Equity", subtitle: "Compare districts, find areas needing support, and spot inequalities.", showFilters: true },
     ]},
-    { group: "Strategy & Impact", items: [
-      { id: "planner", label: "Smart Intervention Planner", icon: "award", title: "Smart Intervention Planner", subtitle: "Recommendations, active plans, and supportive faculty PD alerts.", showFilters: true },
-      { id: "tracker", label: "Improvement Tracker", icon: "trend", title: "Learning Improvement Tracker", subtitle: "Observed before-and-after progress and effectiveness across schools.", showFilters: true },
-      { id: "assistant", label: "AI Assistant", icon: "shield", title: "AI Educational Assistant", subtitle: "Ask evidence-grounded questions across authorised regions and data.", showFilters: false },
+    { group: "AI, Faculty & Impact", items: [
+      { id: "risk-lab", label: "Predictive & Why-Risk AI", icon: "shield", title: "Predictive Risk & Why-Risk AI", subtitle: "ML vs. rule-based risk evaluation with plain-language evidence.", showFilters: true },
+      { id: "faculty", label: "Faculty Training Signal", icon: "award", title: "Faculty Training Recommendations", subtitle: "Supportive alerts when many learners struggle in the same subject.", showFilters: true },
+      { id: "tracker", label: "Improvement Tracker", icon: "check", title: "Learning Improvement Tracker", subtitle: "Observed before-and-after progress across schools.", showFilters: true },
       { id: "interventions", label: "Intervention Monitor", icon: "check", title: "Intervention Effectiveness Monitor", subtitle: "Track outcomes across schools and teaching strategies.", showFilters: false },
-      { id: "simulator", label: "What-If Simulator", icon: "sliders", title: "What-If Education Simulator", subtitle: "Model projected policy impact on proficiency and risk levels.", showFilters: false },
+      { id: "simulator", label: "What-If Simulator", icon: "sliders", title: "What-If Education Simulator", subtitle: "Plan resources and model hypothetical policy impact.", showFilters: false },
+      { id: "assistant", label: "AI Assistant", icon: "shield", title: "AI Educational Assistant", subtitle: "Ask evidence-grounded questions across authorised regions.", showFilters: false },
     ]},
-    { group: "Administration", items: [
-      { id: "datasets", label: "Dataset Management", icon: "db", title: "Dataset Management & Upload", subtitle: "Upload CSV/Excel files, validate quality, and switch active datasets.", showFilters: false },
-      { id: "users", label: "User Management", icon: "shield", title: "User & Role Management", subtitle: "Manage teacher class assignments and administrator accounts.", showFilters: false },
+    { group: "Data & Accounts", items: [
+      { id: "datasets", label: "Dataset Management", icon: "db", title: "Dataset Management & Upload", subtitle: "Collect, clean & validate CSV/Excel files, and switch active data.", showFilters: false },
+      { id: "users", label: "User Management", icon: "shield", title: "User & Role Management", subtitle: "Manage teacher, student, and administrator accounts.", showFilters: false },
     ]},
   ];
 
@@ -58,13 +67,15 @@ const App = (() => {
     dataset: null,
     schemaFlags: {},
     filterOptions: {},
-    filters: { region: "all", school_id: "all", grade: "all", subject: "all", assessment_name: "all", academic_year: "all" },
-    view: "overview",
+    filters: { region: "all", school_id: "all", grade: "all", section: "all", subject: "all", topic: "all", assessment_name: "all", academic_year: "all" },
+    view: "overall-analysis",
     facultyTrigger: 45,
   };
 
   function getNavConfig() {
-    return state.user?.role === "admin" ? ADMIN_NAV : TEACHER_NAV;
+    if (state.user?.role === "admin") return ADMIN_NAV;
+    if (state.user?.role === "student") return STUDENT_NAV;
+    return TEACHER_NAV;
   }
 
   function findNavItem(id) {
@@ -77,8 +88,12 @@ const App = (() => {
   }
 
   const ADMIN_ONLY_VIEWS = new Set(["regions", "faculty", "simulator", "datasets", "users"]);
+  const STUDENT_ONLY_VIEWS = new Set(["student-home", "student-topics", "student-plan", "student-helper"]);
 
   function validViewId(id) {
+    if (state.user?.role === "student") {
+      return STUDENT_ONLY_VIEWS.has(id) ? id : "student-home";
+    }
     if (state.user?.role !== "admin" && ADMIN_ONLY_VIEWS.has(id)) {
       return null;
     }
@@ -87,7 +102,7 @@ const App = (() => {
         if (it.id === id) return it.id;
       }
     }
-    return "overview";
+    return "overall-analysis";
   }
 
   function showLogin() {
@@ -113,9 +128,12 @@ const App = (() => {
     const initials = (u.name || "U").split(" ").map((s) => s[0]).join("").slice(0, 2).toUpperCase();
     document.getElementById("user-avatar").textContent = initials;
     document.getElementById("user-name").textContent = u.name;
-    document.getElementById("user-title").textContent = u.role === "admin" ? "Administrator" : "Teacher";
-    document.getElementById("sidebar-role-label").textContent = u.role === "admin" ? "Admin Portal" : "Teacher Portal";
-    document.getElementById("btn-quick-switch").textContent = u.role === "admin" ? "Switch to Teacher View" : "Switch to Admin View";
+    const roleLabel = u.role === "admin" ? "Administrator" : (u.role === "student" ? "Student" : "Teacher");
+    const portalLabel = u.role === "admin" ? "Admin Portal" : (u.role === "student" ? "Student Portal" : "Teacher Portal");
+    const nextSwitchLabel = u.role === "teacher" ? "Switch to Admin View" : (u.role === "admin" ? "Switch to Student View" : "Switch to Teacher View");
+    document.getElementById("user-title").textContent = roleLabel;
+    document.getElementById("sidebar-role-label").textContent = portalLabel;
+    document.getElementById("btn-quick-switch").textContent = nextSwitchLabel;
   }
 
   function updateDatasetBadge() {
@@ -164,8 +182,11 @@ const App = (() => {
     const opts = state.filterOptions || {};
     const ctrl = document.getElementById("filter-controls");
 
-    const makeSelect = (key, label, values, isObj = false) => {
-      if (!values || values.length <= 1) return "";
+    const gradeOptions = Array.from(new Set(["Class 10", ...(opts.grades || [])]));
+    const sectionOptions = Array.from(new Set(["10-A", "10-B", "10-C", "10-D", ...(opts.sections || [])]));
+
+    const makeSelect = (key, label, values, isObj = false, alwaysShow = false) => {
+      if (!values || (!alwaysShow && values.length <= 1)) return "";
       return `
         <div class="filter-select-wrap">
           <label for="flt-${key}">${label}</label>
@@ -182,23 +203,26 @@ const App = (() => {
     };
 
     ctrl.innerHTML = [
+      makeSelect("grade", "Class / Grade", gradeOptions, false, true),
+      makeSelect("section", "Section", sectionOptions, false, true),
+      makeSelect("subject", "Subject", opts.subjects, false, true),
+      makeSelect("topic", "Topic", opts.topics, false, true),
       makeSelect("academic_year", "Year", opts.academic_years),
       makeSelect("assessment_name", "Assessment", opts.assessment_names),
       makeSelect("region", "Region / District", opts.regions),
       makeSelect("school_id", "School", opts.schools, true),
-      makeSelect("grade", "Grade", opts.grades),
-      makeSelect("subject", "Subject", opts.subjects),
       `<button type="button" class="btn btn-outline btn-sm" id="btn-reset-filters" style="margin-left:auto;">Reset Filters</button>`,
     ].join("");
 
     ctrl.querySelectorAll("select").forEach((sel) => {
       sel.addEventListener("change", () => {
         state.filters[sel.dataset.key] = sel.value;
+        if (sel.dataset.key === "subject") state.filters.topic = "all";
         refresh();
       });
     });
     document.getElementById("btn-reset-filters").addEventListener("click", () => {
-      state.filters = { region: "all", school_id: "all", grade: "all", subject: "all", assessment_name: "all", academic_year: "all" };
+      state.filters = { region: "all", school_id: "all", grade: "all", section: "all", subject: "all", topic: "all", assessment_name: "all", academic_year: "all" };
       renderFilterBar(true);
       refresh();
     });
@@ -220,13 +244,21 @@ const App = (() => {
   }
 
   async function reloadMeta() {
+    if (state.user?.role === "student") {
+      try {
+        const res = await API.get("/api/auth/me");
+        state.dataset = res.active_dataset || null;
+        updateDatasetBadge();
+      } catch (_) {}
+      return;
+    }
     const prevId = state.dataset?.id;
     const res = await API.get("/api/dashboard/filters");
     state.filterOptions = res.options || {};
     state.schemaFlags = res.schema_flags || {};
     state.dataset = res.dataset || null;
     if (prevId && state.dataset?.id && prevId !== state.dataset.id) {
-      state.filters = { region: "all", school_id: "all", grade: "all", subject: "all", assessment_name: "all", academic_year: "all" };
+      state.filters = { region: "all", school_id: "all", grade: "all", section: "all", subject: "all", topic: "all", assessment_name: "all", academic_year: "all" };
     }
     updateDatasetBadge();
   }
@@ -253,14 +285,17 @@ const App = (() => {
     Charts.destroyAll();
     const container = document.getElementById("view-content");
     try {
-      if (state.view === "gap-radar") {
-        await AnalyticsUI.renderGapRadar(container, state);
-      } else if (state.view === "performance") {
-        await AnalyticsUI.renderPerformance(container, state);
+      if (state.user?.role === "student") {
+        if (state.view === "student-topics") await StudentViews.renderTopics(container, state);
+        else if (state.view === "student-plan") await StudentViews.renderSupportPlan(container, state);
+        else if (state.view === "student-helper") StudentViews.renderStudyHelper(container, state);
+        else await StudentViews.renderHome(container, state);
+      } else if (state.view === "overall-analysis") {
+        await ClassAnalysisUI.renderOverallAnalysis(container, state);
+      } else if (state.view === "class-management") {
+        await ClassAnalysisUI.renderClassManagement(container, state);
       } else if (state.view === "risk-lab") {
         await AnalyticsUI.renderPredictiveRisk(container, state);
-      } else if (state.view === "planner") {
-        await PlannerUI.renderPlanner(container, state);
       } else if (state.view === "tracker") {
         await TrackerUI.renderTracker(container, state);
       } else if (state.view === "assistant") {
@@ -274,11 +309,12 @@ const App = (() => {
         else if (state.view === "datasets") await AdminViews.renderDatasets(container, state);
         else if (state.view === "users") await AdminViews.renderUsers(container, state);
       } else {
-        if (state.view === "overview") await TeacherViews.renderOverview(container, state);
+        if (state.view === "groups") await TeacherViews.renderLearningGroups(container, state);
         else if (state.view === "classes") await TeacherViews.renderClasses(container, state);
         else if (state.view === "warnings") await TeacherViews.renderWarnings(container, state);
         else if (state.view === "predictions") await TeacherViews.renderPredictions(container, state);
         else if (state.view === "interventions") await TeacherViews.renderInterventions(container, state);
+        else await ClassAnalysisUI.renderOverallAnalysis(container, state);
       }
     } catch (err) {
       if (err.status === 401) {
@@ -295,20 +331,22 @@ const App = (() => {
     UI.closeDrawer();
     closeMobileSidebar();
     API.setToken(token);
+    if (typeof StudentViews !== "undefined") StudentViews.clearCache();
     state.user = user;
-    state.filters = { region: "all", school_id: "all", grade: "all", subject: "all", assessment_name: "all", academic_year: "all" };
-    state.view = "overview";
+    state.filters = { region: "all", school_id: "all", grade: "all", section: "all", subject: "all", topic: "all", assessment_name: "all", academic_year: "all" };
+    state.view = user.role === "student" ? "student-home" : "overall-analysis";
     updateSidebarUser();
     showApp();
     await reloadMeta();
-    await navigate("overview");
+    await navigate(state.view);
   }
 
   async function demoSignIn(role) {
     try {
       const res = await API.post("/api/auth/demo-login", { role });
       await startSession(res.token, res.user);
-      UI.toast(`Signed in as ${res.user.name} (${role === "admin" ? "Administrator" : "Teacher"} Demo)`, "success");
+      const roleTxt = role === "admin" ? "Administrator" : (role === "student" ? "Student" : "Teacher");
+      UI.toast(`Signed in as ${res.user.name} (${roleTxt} Demo)`, "success");
     } catch (err) {
       UI.toast(err.message, "error");
     }
@@ -322,6 +360,8 @@ const App = (() => {
   function bindGlobalEvents() {
     document.getElementById("btn-demo-teacher").addEventListener("click", () => demoSignIn("teacher"));
     document.getElementById("btn-demo-admin").addEventListener("click", () => demoSignIn("admin"));
+    const stuBtn = document.getElementById("btn-demo-student");
+    if (stuBtn) stuBtn.addEventListener("click", () => demoSignIn("student"));
 
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -346,9 +386,48 @@ const App = (() => {
     });
 
     document.getElementById("btn-quick-switch").addEventListener("click", () => {
-      const target = state.user?.role === "admin" ? "teacher" : "admin";
+      const cur = state.user?.role;
+      const target = cur === "teacher" ? "admin" : (cur === "admin" ? "student" : "teacher");
       demoSignIn(target);
     });
+
+    // Accessibility / Tier-3 Lite Mode popover
+    const a11yBtn = document.getElementById("btn-a11y-toggle");
+    const a11yPop = document.getElementById("a11y-popover");
+    if (a11yBtn && a11yPop) {
+      const applyA11y = () => {
+        let prefs = { large: false, contrast: false, lite: false };
+        try { prefs = Object.assign(prefs, JSON.parse(localStorage.getItem("edulert_a11y") || "{}")); } catch (_) {}
+        document.body.classList.toggle("a11y-large", Boolean(prefs.large));
+        document.body.classList.toggle("a11y-contrast", Boolean(prefs.contrast));
+        document.body.classList.toggle("a11y-lite", Boolean(prefs.lite));
+        document.getElementById("chk-a11y-large").checked = Boolean(prefs.large);
+        document.getElementById("chk-a11y-contrast").checked = Boolean(prefs.contrast);
+        document.getElementById("chk-a11y-lite").checked = Boolean(prefs.lite);
+      };
+      const saveA11y = () => {
+        const prefs = {
+          large: document.getElementById("chk-a11y-large").checked,
+          contrast: document.getElementById("chk-a11y-contrast").checked,
+          lite: document.getElementById("chk-a11y-lite").checked,
+        };
+        try { localStorage.setItem("edulert_a11y", JSON.stringify(prefs)); } catch (_) {}
+        applyA11y();
+      };
+      applyA11y();
+      a11yBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        a11yPop.classList.toggle("hidden");
+      });
+      ["chk-a11y-large", "chk-a11y-contrast", "chk-a11y-lite"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", saveA11y);
+      });
+      document.addEventListener("click", (e) => {
+        if (!a11yPop.classList.contains("hidden") && !a11yPop.contains(e.target) && e.target !== a11yBtn) {
+          a11yPop.classList.add("hidden");
+        }
+      });
+    }
 
     document.getElementById("btn-refresh").addEventListener("click", async () => {
       await reloadMeta();
@@ -400,7 +479,8 @@ const App = (() => {
       updateSidebarUser();
       showApp();
       await reloadMeta();
-      const initialHash = window.location.hash.replace(/^#/, "") || "overview";
+      const defaultView = state.user.role === "student" ? "student-home" : "overall-analysis";
+      const initialHash = window.location.hash.replace(/^#/, "") || defaultView;
       await navigate(initialHash, false);
     } catch (_) {
       API.setToken("");
@@ -408,11 +488,135 @@ const App = (() => {
     }
   }
 
+  // PPT Slide 3: Interactive 8-Step EDULERT Cycle (updated to remaining active routes)
+  const WORKFLOW_STEPS = [
+    { num: 1, title: "Collect", desc: "Gather previous exam and assessment results (CSV/Excel).", route: "datasets", adminOnly: true },
+    { num: 2, title: "Clean & Organise", desc: "Tidy missing values, duplicates, and scales so data can be compared.", route: "datasets", adminOnly: true },
+    { num: 3, title: "Find Weak Topics", desc: "Analyse class, section & subject marks to spot weak topics.", route: "class-management" },
+    { num: 4, title: "Predict", desc: "Use AI to predict possible future difficulties where data supports it.", route: "risk-lab" },
+    { num: 5, title: "Explain Why", desc: "Show plain-language reasons behind each identified risk.", route: "risk-lab" },
+    { num: 6, title: "Track Plans", desc: "Log and review targeted support plans and teacher remarks.", route: "interventions" },
+    { num: 7, title: "Show Dashboards", desc: "Share consolidated analysis with teachers, admins, and students.", route: "overall-analysis" },
+    { num: 8, title: "Check Improvement", desc: "Analyse future results to see if support actually worked.", route: "tracker", accent: true },
+  ];
+
+  function renderCycleStrip(role) {
+    return `
+      <div class="cycle-strip" aria-label="EDULERT 8-step workflow">
+        ${WORKFLOW_STEPS.map((st) => {
+          const target = (st.adminOnly && role !== "admin") ? "overall-analysis" : st.route;
+          return `
+            <button type="button" class="cycle-step-btn ${st.accent ? "accent" : ""}" onclick="App.navigate('${target}')" title="${UI.esc(st.desc)}">
+              <span class="cycle-step-num">Step ${st.num}</span>
+              <span class="cycle-step-label">${UI.esc(st.title)}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  function openWorkflowModal() {
+    const loggedIn = Boolean(state.user);
+    const isAdmin = state.user?.role === "admin";
+    UI.openModal("How Does EDULERT Work? (8-Step Cycle)", `
+      <p class="muted" style="margin-bottom:14px;">The cycle repeats with every new assessment, so each round of support is measured.</p>
+      <div class="workflow-grid">
+        ${WORKFLOW_STEPS.map((st) => {
+          const target = (st.adminOnly && !isAdmin) ? "overall-analysis" : st.route;
+          const clickAttr = loggedIn ? `onclick="UI.closeModal();App.navigate('${target}')"` : "";
+          return `
+            <button type="button" class="workflow-card ${st.accent ? "last" : ""}" ${clickAttr}>
+              <span class="step-kicker">Step ${st.num}</span>
+              <h4>${UI.esc(st.title)}</h4>
+              <p>${UI.esc(st.desc)}</p>
+            </button>
+          `;
+        }).join("")}
+      </div>
+      <div style="margin-top:16px;font-size:12.5px;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>${loggedIn ? "Click any step to jump straight to that feature." : "Sign in above to explore each step live."}</span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="App.openCaseStudyModal()">View 100-Student Example →</button>
+      </div>
+    `);
+  }
+
+  // PPT Slide 5: Illustrative Real-Life Example (clearly labeled hypothetical)
+  function openCaseStudyModal() {
+    UI.openModal("Real-Life Example: 100 Mathematics Students", `
+      <div class="info-banner amber" style="margin-bottom:14px;">
+        <div>
+          <strong>HYPOTHETICAL EXAMPLE · NOT EXPERIMENTAL RESULTS</strong>
+          This classroom story illustrates how EDULERT turns exam scores into exact topic gaps and measurable follow-up support.
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div>
+          <h4 style="margin-bottom:4px;">Students Struggling (out of 100)</h4>
+          <p class="muted" style="font-size:12px;">The other 25 students perform well across these topics.</p>
+          <div class="case-bars">
+            <div class="case-bar-row">
+              <div class="case-bar-meta"><span>Differentiation (Chain Rule)</span><span>35 students · <strong>HIGH</strong></span></div>
+              <div class="case-bar-track"><div class="case-bar-fill high" style="width:35%"></div></div>
+            </div>
+            <div class="case-bar-row">
+              <div class="case-bar-meta"><span>Integration</span><span>25 students · <strong>MEDIUM</strong></span></div>
+              <div class="case-bar-track"><div class="case-bar-fill med" style="width:25%"></div></div>
+            </div>
+            <div class="case-bar-row">
+              <div class="case-bar-meta"><span>Matrices</span><span>15 students · <strong>LOW</strong></span></div>
+              <div class="case-bar-track"><div class="case-bar-fill low" style="width:15%"></div></div>
+            </div>
+          </div>
+          <div class="topic-chip-row">
+            <span class="topic-chip high">Differentiation · HIGH</span>
+            <span class="topic-chip med">Integration · MEDIUM</span>
+            <span class="topic-chip low">Matrices · LOW</span>
+          </div>
+        </div>
+        <div>
+          <h4 style="margin-bottom:6px;">What EDULERT Does</h4>
+          <ol style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:var(--text-secondary);">
+            <li>Finds <b>Differentiation</b> as the biggest learning gap.</li>
+            <li>Pinpoints the cause, such as the <b>Chain Rule</b>.</li>
+            <li>Groups learners needing support (when individual IDs exist).</li>
+            <li>Predicts future difficulty from past assessment patterns.</li>
+            <li>Suggests Chain Rule exercises, solved examples &amp; revision.</li>
+            <li>Tracks progress with follow-up tests after support.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="before-after-grid">
+        <div class="ba-card before">
+          <h4>Before Support</h4>
+          <p>Students repeat the same mistakes in differentiation problems, and teachers only discover the gap after exams.</p>
+        </div>
+        <div class="ba-card after">
+          <h4>After Support</h4>
+          <p>Students get targeted Chain Rule practice, then a follow-up assessment measures whether performance improved.</p>
+        </div>
+      </div>
+    `);
+  }
+
+  function setFilters(patch) {
+    Object.entries(patch || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) state.filters[k] = v;
+    });
+    const item = findNavItem(state.view);
+    renderFilterBar(Boolean(item.showFilters));
+    refresh();
+  }
+
   return {
     init,
     navigate,
     refresh,
     reloadMeta,
+    setFilters,
+    renderCycleStrip,
+    openWorkflowModal,
+    openCaseStudyModal,
     currentView: () => state.view,
     currentUser: () => state.user,
   };

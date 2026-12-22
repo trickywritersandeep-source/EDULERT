@@ -3,14 +3,14 @@ const Charts = (() => {
   const instances = {};
 
   const PALETTE = {
-    navy: "#16324f",
-    blue: "#2563eb",
+    navy: "#111214",
+    blue: "#204ce5",
     teal: "#0d9488",
     amber: "#d97706",
     red: "#dc2626",
-    indigo: "#4f46e5",
+    indigo: "#1e40af",
     slate: "#64748b",
-    grid: "#e8eef5",
+    grid: "#e8eaef",
   };
 
   function destroyAll() {

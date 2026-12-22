@@ -54,6 +54,8 @@ const AdminViews = (() => {
     const intSum = data.intervention_summary;
 
     container.innerHTML = `
+      ${App.renderCycleStrip("admin")}
+
       ${isDemo ? `
         <div class="info-banner amber">
           <div>
@@ -200,12 +202,29 @@ const AdminViews = (() => {
             ? `<div class="chart-box short"><canvas id="ch-admin-gender"></canvas></div>`
             : `<div class="info-banner" style="margin-bottom:12px;"><div><strong>Gender field not present</strong>This dataset does not include a gender column, so EDULERT does not display fabricated demographic splits.</div></div>`}
           <div style="margin-top:12px;padding:12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;">
-            <strong style="color:#16324f;">Active Data Quality &amp; Honesty Check</strong>
-            <div style="display:flex;justify-content:space-between;margin-top:6px;">
+            <strong style="color:#111214;">Active Data Quality &amp; Completeness (${data.data_completeness?.overall_pct ?? 0}% core)</strong>
+            <div style="display:flex;justify-content:space-between;margin-top:6px;margin-bottom:8px;">
               <span>Quality Score: <b>${data.dataset.quality_score}/100</b></span>
               <span>Attendance field: <b>${data.schema_flags.has_attendance ? "Present" : "Not provided (never invented)"}</b></span>
             </div>
+            <div class="completeness-list">
+              ${(data.data_completeness?.fields || []).slice(0, 6).map((f) => `
+                <div class="comp-row" style="grid-template-columns:115px 1fr 42px;font-size:11.5px;">
+                  <span>${UI.esc(f.label)}</span>
+                  <div class="comp-track"><div class="comp-fill ${f.status}" style="width:${f.pct}%"></div></div>
+                  <span class="text-right" style="font-weight:700;">${f.pct === 0 ? "—" : `${f.pct}%`}</span>
+                </div>
+              `).join("")}
+            </div>
           </div>
+          ${data.equity_insights?.has_signal ? `
+            <div class="equity-note-box">
+              <strong>Fairness &amp; Equity Check:</strong>
+              <ul style="margin:5px 0 0;padding-left:16px;line-height:1.45;">
+                ${data.equity_insights.notes.map((n) => `<li>${UI.esc(n)}</li>`).join("")}
+              </ul>
+            </div>
+          ` : ""}
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary btn-sm" onclick="App.navigate('simulator')">Open What-If Simulator</button>
             <button class="btn btn-outline btn-sm" onclick="App.navigate('regions')">Drill Down Regions</button>
@@ -1456,10 +1475,12 @@ const AdminViews = (() => {
           <div class="field"><label>Role</label>
             <select name="role">
               <option value="teacher" ${existing?.role === "teacher" || !existing ? "selected" : ""}>Teacher</option>
+              <option value="student" ${existing?.role === "student" ? "selected" : ""}>Student (Portal)</option>
               <option value="admin" ${existing?.role === "admin" ? "selected" : ""}>Administrator</option>
             </select>
           </div>
         </div>
+        <div class="field"><label>Linked Student ID <span class="muted">(required for Student role)</span></label><input name="student_id" value="${UI.esc(existing?.student_id || "")}" placeholder="e.g., STU-0033" /></div>
         ${!isEdit ? `
         <div class="form-grid-2">
           <div class="field"><label>Email</label><input name="email" type="email" required placeholder="kavita@school.edu" /></div>
@@ -1494,6 +1515,7 @@ const AdminViews = (() => {
             school_ids: splitList(fd.get("school_ids")),
             grades: splitList(fd.get("grades")),
             subjects: splitList(fd.get("subjects")),
+            student_id: fd.get("student_id") || "",
           });
           UI.toast("Account updated.", "success");
         } else {
@@ -1507,6 +1529,7 @@ const AdminViews = (() => {
             school_ids: splitList(fd.get("school_ids")),
             grades: splitList(fd.get("grades")),
             subjects: splitList(fd.get("subjects")),
+            student_id: fd.get("student_id") || "",
           });
           UI.toast("Account created.", "success");
         }

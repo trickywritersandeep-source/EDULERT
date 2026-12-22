@@ -72,12 +72,13 @@ def init_db() -> None:
                 name TEXT NOT NULL,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('teacher', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('teacher', 'admin', 'student')),
                 title TEXT DEFAULT '',
                 school_ids_json TEXT DEFAULT '[]',
                 grades_json TEXT DEFAULT '[]',
                 subjects_json TEXT DEFAULT '[]',
                 region TEXT DEFAULT '',
+                student_id TEXT DEFAULT '',
                 is_demo INTEGER DEFAULT 0,
                 created_at TEXT NOT NULL
             );
@@ -113,6 +114,7 @@ def init_db() -> None:
                 dataset_id INTEGER NOT NULL,
                 student_id TEXT,
                 grade TEXT,
+                section TEXT,
                 school_id TEXT,
                 school_name TEXT,
                 region TEXT,
@@ -140,6 +142,7 @@ def init_db() -> None:
                 dataset_id INTEGER NOT NULL,
                 student_id TEXT,
                 grade TEXT,
+                section TEXT,
                 school_id TEXT,
                 subject TEXT,
                 topic TEXT,
@@ -159,6 +162,7 @@ def init_db() -> None:
                 target_label TEXT NOT NULL,
                 student_id TEXT,
                 grade TEXT,
+                section TEXT,
                 school_id TEXT,
                 region TEXT,
                 subject TEXT,
@@ -272,6 +276,46 @@ def init_db() -> None:
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE interventions ADD COLUMN {col_name} {col_def}")
 
+        # Additive migration: allow 'student' role and student_id on existing users table
+        users_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
+        ).fetchone()
+        users_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if users_sql_row and "'student'" not in (users_sql_row[0] or ""):
+            conn.execute("PRAGMA foreign_keys=OFF;")
+            conn.executescript(
+                """
+                CREATE TABLE users_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('teacher', 'admin', 'student')),
+                    title TEXT DEFAULT '',
+                    school_ids_json TEXT DEFAULT '[]',
+                    grades_json TEXT DEFAULT '[]',
+                    subjects_json TEXT DEFAULT '[]',
+                    region TEXT DEFAULT '',
+                    student_id TEXT DEFAULT '',
+                    is_demo INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO users_new (id, name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+                SELECT id, name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, '', is_demo, created_at FROM users;
+                DROP TABLE users;
+                ALTER TABLE users_new RENAME TO users;
+                """
+            )
+            conn.execute("PRAGMA foreign_keys=ON;")
+        elif "student_id" not in users_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN student_id TEXT DEFAULT ''")
+
+        # Additive migration: add optional section column to assessments for Class/Section analysis
+        assess_cols = {r[1] for r in conn.execute("PRAGMA table_info(assessments)").fetchall()}
+        if "section" not in assess_cols:
+            conn.execute("ALTER TABLE assessments ADD COLUMN section TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assess_class_section ON assessments(dataset_id, grade, section);")
+
 
 def serialize_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     data = dict(row)
@@ -285,6 +329,7 @@ def serialize_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "grades": json.loads(data.get("grades_json") or "[]"),
         "subjects": json.loads(data.get("subjects_json") or "[]"),
         "region": data.get("region") or "",
+        "student_id": data.get("student_id") or "",
         "is_demo": bool(data.get("is_demo", 0)),
         "created_at": data["created_at"],
     }
