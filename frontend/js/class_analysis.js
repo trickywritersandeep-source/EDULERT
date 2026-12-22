@@ -62,13 +62,28 @@ const ClassAnalysisUI = (() => {
     `;
   }
 
-  function renderEmptyState(message, state, catalog) {
+  function renderEmptyState(message, state, catalog, noDataset = false) {
     const isAdmin = state.user?.role === "admin";
+    if (noDataset) {
+      return `
+        <div class="card empty-state" style="padding:36px 28px;text-align:center;">
+          <span class="badge badge-neutral" style="margin-bottom:10px;">Empty Initial State — Real Data Only</span>
+          <h3 style="margin-top:6px;">No educational dataset has been uploaded yet.</h3>
+          <p style="max-width:520px;margin:8px auto 16px;line-height:1.6;">
+            Upload an Excel (<code>.xlsx</code> / <code>.xlsm</code>) or CSV (<code>.csv</code>) file to begin automatic validation and analysis.
+            EDULERT never displays fabricated student records or sample statistics.
+          </p>
+          ${isAdmin
+            ? `<button type="button" class="btn btn-primary" onclick="App.navigate('datasets')">Upload Excel or CSV Dataset</button>`
+            : `<p class="muted" style="font-size:12.5px;">Please ask an Administrator to upload your school's assessment dataset.</p>`}
+        </div>
+      `;
+    }
     return `
       <div class="card empty-state" style="text-align:left;padding:28px;">
         <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;">
           <div style="flex:1;min-width:260px;">
-            <span class="badge badge-demo" style="margin-bottom:8px;">Data Not Available — Zero Fabricated Stats</span>
+            <span class="badge badge-neutral" style="margin-bottom:8px;">Data Not Available — Zero Fabricated Stats</span>
             <h3 style="margin-top:6px;">No matching assessment records in the active dataset</h3>
             <p style="margin-top:6px;line-height:1.55;">${UI.esc(message)}</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
@@ -76,7 +91,7 @@ const ClassAnalysisUI = (() => {
               ${isAdmin ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.navigate('datasets')">Upload Class 10 / Section CSV</button>` : ""}
             </div>
           </div>
-          ${catalog.available_grades?.length ? `
+          ${catalog?.available_grades?.length ? `
             <div style="min-width:220px;background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:12px;">
               <strong style="font-size:12px;text-transform:uppercase;color:var(--text-muted);">Available Right Now</strong>
               <ul style="margin:6px 0 0;padding-left:18px;font-size:12.5px;line-height:1.6;">
@@ -115,7 +130,9 @@ const ClassAnalysisUI = (() => {
     const data = await API.get(`/api/classes/overview${qs}`);
 
     if (data.empty) {
-      container.innerHTML = renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog);
+      container.innerHTML = data.no_dataset
+        ? renderEmptyState(data.message, state, data.catalog, true)
+        : renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog, false);
       return;
     }
 
@@ -356,24 +373,15 @@ const ClassAnalysisUI = (() => {
     const data = await API.get(`/api/analysis/consolidated${qs}`);
 
     if (data.empty) {
-      container.innerHTML = renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog);
+      container.innerHTML = data.no_dataset
+        ? renderEmptyState(data.message, state, data.catalog, true)
+        : renderSectionCards(data.catalog, state) + renderEmptyState(data.message, state, data.catalog, false);
       return;
     }
 
     const k = data.kpis;
-    const isDemo = data.dataset.source_type === "demo";
 
     container.innerHTML = `
-      ${isDemo ? `
-        <div class="info-banner amber">
-          <div>
-            <strong>Viewing Active Dataset: ${UI.esc(data.dataset.name)} (${k.total_records.toLocaleString()} records)</strong>
-            Showing consolidated real records matching your selected class, section, subject, and topic filters.
-          </div>
-          <button type="button" class="btn btn-outline btn-sm" onclick="App.navigate('class-management')">Manage Class 10 Sections</button>
-        </div>
-      ` : ""}
-
       ${renderSectionCards(data.catalog, state)}
 
       <div class="grid grid-kpi-5">

@@ -32,103 +32,117 @@
 
       <h1 class="hero-title">Predict Early.<br/>Identify Gaps.<br/><span>Improve Learning.</span></h1>
       <p class="hero-desc">
-        Some students master Differentiation but get stuck on the Chain Rule; others handle Matrices yet struggle with Integration.
-        EDULERT helps teachers, administrators, and students spot exact topic gaps early, understand why, and measure whether support works.
+        A production educational analytics and early-warning platform powered by genuine uploaded Excel/CSV records.
+        Organised around <strong>Class → Section → Subject → Topic → Overall Analysis</strong> with strict role-based security.
       </p>
 
-      <div class="topic-chip-row" aria-label="Example topics">
-        <span class="topic-chip med">Differentiation</span>
-        <span class="topic-chip high">Integration</span>
-        <span class="topic-chip low">Matrices</span>
-      </div>
-
-      <div class="feature-list" style="margin-top:22px;">
+      <div class="feature-list" style="margin-top:24px;">
         <div class="feature-item">
           <div class="feature-dot blue"></div>
           <div>
-            <strong>Class-Wise Analysis &amp; Why-Risk AI</strong>
-            <span>Inspect Class 10 sections, weekly reports, heatmaps, and plain-language risk reasons.</span>
+            <strong>Automatic Excel &amp; CSV Analysis Pipeline</strong>
+            <span>Upload multi-sheet .xlsx or .csv files to inspect, validate, store transactionally, and compute analytics automatically.</span>
           </div>
         </div>
         <div class="feature-item">
           <div class="feature-dot amber"></div>
           <div>
-            <strong>Smart Interventions &amp; Faculty Training Signal</strong>
-            <span>Separates individual support needs from class-wide faculty development opportunities.</span>
+            <strong>Class, Section, Subject &amp; Topic Insights</strong>
+            <span>Track Class 10 (10-A to 10-D) or any uploaded class structure with heatmaps, weekly reports, and early warnings.</span>
           </div>
         </div>
         <div class="feature-item">
           <div class="feature-dot teal"></div>
           <div>
-            <strong>Student, Teacher &amp; Admin Portals · Tier-3 Friendly</strong>
-            <span>Includes low-bandwidth Lite Mode, high-contrast view, and honest missing-data reporting.</span>
+            <strong>Controlled ML &amp; Zero Fabricated Data</strong>
+            <span>OULAD-ready ML experimentation (LR, RF, KNN) with strict compatibility gating and honest empty states.</span>
           </div>
         </div>
       </div>
 
       <div class="login-quick-links">
-        <button type="button" class="login-pill-btn" onclick="App.openWorkflowModal()">See 8-Step How It Works</button>
-        <button type="button" class="login-pill-btn" onclick="App.openCaseStudyModal()">View 100-Student Example</button>
+        <button type="button" class="login-pill-btn" onclick="App.openWorkflowModal()">See 8-Step Pipeline</button>
       </div>
 
       <div class="login-trust-note">
-        Never invents missing attendance or student data. Always distinguishes real uploaded records from demo data.
+        Never invents missing attendance, student IDs, or statistics. All analytics come strictly from validated database records.
       </div>
     </div>
 
     <div class="login-right">
       <div class="login-card">
-        <div class="login-card-header">
-          <h2>Sign in to EDULERT</h2>
-          <p>Use an account below, or launch an instant demo workspace.</p>
-        </div>
+        <!-- Standard Sign In View -->
+        <div id="signin-panel">
+          <div class="login-card-header">
+            <h2 id="signin-heading">Sign in to EDULERT</h2>
+            <p id="signin-subtitle">Choose your portal and enter your authorised account credentials.</p>
+          </div>
 
-        <div class="demo-access-box">
-          <div class="demo-access-label">One-Click Demo Access</div>
-          <div class="demo-btn-grid">
-            <button type="button" class="demo-role-btn teacher" id="btn-demo-teacher">
-              <div class="demo-role-icon">T</div>
-              <div class="demo-role-text">
-                <strong>Explore as Teacher</strong>
-                <span>Ms. Priya Sharma · Grades 6–7</span>
-              </div>
+          <div class="portal-selector" role="group" aria-label="Select portal">
+            <button type="button" class="portal-tab-btn active" data-portal="admin" aria-pressed="true">
+              <span class="portal-tab-icon admin">A</span>
+              <span>Admin Portal</span>
             </button>
-            <button type="button" class="demo-role-btn admin" id="btn-demo-admin">
-              <div class="demo-role-icon">A</div>
-              <div class="demo-role-text">
-                <strong>Explore as Administrator</strong>
-                <span>Dr. Ananya Rao · All Regions</span>
-              </div>
+            <button type="button" class="portal-tab-btn" data-portal="teacher" aria-pressed="false">
+              <span class="portal-tab-icon teacher">T</span>
+              <span>Teacher Portal</span>
             </button>
-            <button type="button" class="demo-role-btn student" id="btn-demo-student">
-              <div class="demo-role-icon">S</div>
-              <div class="demo-role-text">
-                <strong>Explore as Student</strong>
-                <span>Aarav Patel (STU-0033) · Grade 6</span>
-              </div>
+            <button type="button" class="portal-tab-btn" data-portal="student" aria-pressed="false">
+              <span class="portal-tab-icon student">S</span>
+              <span>Student Portal</span>
             </button>
+          </div>
+
+          <form id="login-form" class="form-stack">
+            <div class="field" id="login-id-field">
+              <label for="login-email" id="login-id-label">Administrator Email</label>
+              <input type="email" id="login-email" placeholder="admin@institution.edu" required autocomplete="username" />
+            </div>
+            <div class="field hidden" id="login-student-field">
+              <label for="login-student-id">Student ID / Roll Number</label>
+              <input type="text" id="login-student-id" placeholder="e.g., STU-10A-01" autocomplete="username" />
+            </div>
+            <div class="field">
+              <label for="login-password" id="login-password-label">Password</label>
+              <input type="password" id="login-password" placeholder="Enter your password" required autocomplete="current-password" />
+            </div>
+            <div id="login-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block btn-lg" id="btn-login-submit">Sign In to Admin Portal</button>
+          </form>
+
+          <div id="portal-hint" class="muted" style="font-size:12px;text-align:center;margin-top:12px;">
+            Administrator accounts manage datasets, users, analytics, and OULAD benchmarks.
+          </div>
+
+          <div class="demo-creds" style="margin-top:14px;">
+            <span>Secured with PBKDF2-SHA256 &amp; role-based access control</span>
           </div>
         </div>
 
-        <div class="divider-or"><span>or sign in with email</span></div>
-
-        <form id="login-form" class="form-stack">
-          <div class="field">
-            <label for="login-email">Email Address</label>
-            <input type="email" id="login-email" placeholder="teacher@edulert.demo" required autocomplete="username" />
+        <!-- First-Run Initial Admin Setup (only visible when database has 0 users) -->
+        <div id="setup-panel" class="hidden">
+          <div class="login-card-header">
+            <span class="badge badge-ok" style="margin-bottom:8px;">First-Run Setup</span>
+            <h2>Create Administrator Account</h2>
+            <p>No user accounts exist yet. Create the initial system administrator account to get started. This screen locks permanently once completed.</p>
           </div>
-          <div class="field">
-            <label for="login-password">Password</label>
-            <input type="password" id="login-password" placeholder="Enter your password" required autocomplete="current-password" />
-          </div>
-          <div id="login-error" class="form-error hidden"></div>
-          <button type="submit" class="btn btn-primary btn-block btn-lg" id="btn-login-submit">Sign In</button>
-        </form>
 
-        <div class="demo-creds">
-          <span>Demo password: <code>edulert123</code></span>
-          <span>·</span>
-          <span><code>teacher@</code> / <code>admin@</code> / <code>student@edulert.demo</code></span>
+          <form id="bootstrap-form" class="form-stack">
+            <div class="field">
+              <label for="setup-name">Full Name</label>
+              <input type="text" id="setup-name" placeholder="e.g., Dr. Ananya Rao" required minlength="2" />
+            </div>
+            <div class="field">
+              <label for="setup-email">Administrator Email</label>
+              <input type="email" id="setup-email" placeholder="admin@institution.edu" required autocomplete="username" />
+            </div>
+            <div class="field">
+              <label for="setup-password">Password (min 8 characters)</label>
+              <input type="password" id="setup-password" placeholder="Choose a strong password" required minlength="8" autocomplete="new-password" />
+            </div>
+            <div id="setup-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block btn-lg">Create Admin &amp; Continue</button>
+          </form>
         </div>
       </div>
     </div>
@@ -159,14 +173,8 @@
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main navigation"></nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-help-row">
-          <button type="button" class="sidebar-mini-btn" onclick="App.openWorkflowModal()" title="How EDULERT Works (8 steps)">8-Step Cycle</button>
-          <button type="button" class="sidebar-mini-btn" onclick="App.openCaseStudyModal()" title="Illustrative 100-student example">Case Example</button>
-        </div>
-        <div class="quick-switch">
-          <button type="button" id="btn-quick-switch" class="btn-switch" title="Switch demo role">
-            Switch Portal
-          </button>
+        <div class="sidebar-help-row" style="grid-template-columns:1fr;">
+          <button type="button" class="sidebar-mini-btn" onclick="App.openWorkflowModal()" title="How EDULERT Works (8 steps)">8-Step Data Pipeline</button>
         </div>
         <div class="user-card">
           <div class="user-avatar" id="user-avatar">PS</div>
@@ -193,11 +201,11 @@
           </div>
         </div>
         <div class="topbar-right">
-          <div id="dataset-badge" class="dataset-badge demo" title="Active data source">
+          <div id="dataset-badge" class="dataset-badge" title="Active data source">
             <span class="badge-dot"></span>
-            <span id="dataset-badge-label">DEMO DATA</span>
+            <span id="dataset-badge-label">NO DATASET</span>
             <span class="badge-sep">·</span>
-            <span id="dataset-badge-name" class="badge-name">Loading...</span>
+            <span id="dataset-badge-name" class="badge-name">Upload Excel/CSV</span>
           </div>
           <div class="a11y-wrap">
             <button type="button" id="btn-a11y-toggle" class="btn btn-outline btn-sm" title="Accessibility &amp; Tier-3 Lite Mode">

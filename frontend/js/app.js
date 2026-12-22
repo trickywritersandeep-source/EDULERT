@@ -130,10 +130,8 @@ const App = (() => {
     document.getElementById("user-name").textContent = u.name;
     const roleLabel = u.role === "admin" ? "Administrator" : (u.role === "student" ? "Student" : "Teacher");
     const portalLabel = u.role === "admin" ? "Admin Portal" : (u.role === "student" ? "Student Portal" : "Teacher Portal");
-    const nextSwitchLabel = u.role === "teacher" ? "Switch to Admin View" : (u.role === "admin" ? "Switch to Student View" : "Switch to Teacher View");
     document.getElementById("user-title").textContent = roleLabel;
     document.getElementById("sidebar-role-label").textContent = portalLabel;
-    document.getElementById("btn-quick-switch").textContent = nextSwitchLabel;
   }
 
   function updateDatasetBadge() {
@@ -142,13 +140,13 @@ const App = (() => {
     const label = document.getElementById("dataset-badge-label");
     const name = document.getElementById("dataset-badge-name");
     if (!ds) {
-      label.textContent = "NO DATA";
-      name.textContent = "Upload dataset";
+      badge.className = "dataset-badge";
+      label.textContent = "NO DATASET";
+      name.textContent = "Upload Excel/CSV";
       return;
     }
-    const isUploaded = ds.source_type === "uploaded";
-    badge.className = `dataset-badge ${isUploaded ? "uploaded" : "demo"}`;
-    label.textContent = isUploaded ? "UPLOADED DATA" : "DEMO DATA";
+    badge.className = "dataset-badge uploaded";
+    label.textContent = `REAL DATA · v${ds.version || 1}`;
     name.textContent = ds.name;
   }
 
@@ -341,36 +339,119 @@ const App = (() => {
     await navigate(state.view);
   }
 
-  async function demoSignIn(role) {
-    try {
-      const res = await API.post("/api/auth/demo-login", { role });
-      await startSession(res.token, res.user);
-      const roleTxt = role === "admin" ? "Administrator" : (role === "student" ? "Student" : "Teacher");
-      UI.toast(`Signed in as ${res.user.name} (${roleTxt} Demo)`, "success");
-    } catch (err) {
-      UI.toast(err.message, "error");
-    }
-  }
-
   function closeMobileSidebar() {
     document.getElementById("sidebar").classList.remove("open");
     document.getElementById("sidebar-backdrop").classList.add("hidden");
   }
 
+  async function refreshSetupScreen() {
+    try {
+      const st = await API.get("/api/auth/setup-status");
+      const signin = document.getElementById("signin-panel");
+      const setup = document.getElementById("setup-panel");
+      if (st.needs_setup) {
+        signin?.classList.add("hidden");
+        setup?.classList.remove("hidden");
+      } else {
+        signin?.classList.remove("hidden");
+        setup?.classList.add("hidden");
+      }
+    } catch (_) {}
+  }
+
+  let selectedPortal = "admin";
+  const PORTAL_META = {
+    admin: {
+      heading: "Administrator Portal",
+      subtitle: "Manage datasets, users, system analytics, and OULAD benchmarks.",
+      idLabel: "Administrator Email",
+      placeholder: "admin@institution.edu",
+      pwLabel: "Administrator Password",
+      btn: "Sign In to Admin Portal",
+      hint: "Only authorised Administrator accounts can sign in here.",
+      isStudent: false,
+    },
+    teacher: {
+      heading: "Teacher Portal",
+      subtitle: "Access Class Management, weekly reports, warnings, and gap groups.",
+      idLabel: "Faculty Email",
+      placeholder: "teacher@institution.edu",
+      pwLabel: "Faculty Password",
+      btn: "Sign In to Teacher Portal",
+      hint: "Sign in with the Faculty Email & Password assigned by your Administrator.",
+      isStudent: false,
+    },
+    student: {
+      heading: "Student Portal",
+      subtitle: "View your personal progress, weak topics, support plan, and study helper.",
+      pwLabel: "Student Password",
+      btn: "Sign In to Student Portal",
+      hint: "Use your Student ID / Roll Number (not email) and password set by your Administrator.",
+      isStudent: true,
+    },
+  };
+
   function bindGlobalEvents() {
-    document.getElementById("btn-demo-teacher").addEventListener("click", () => demoSignIn("teacher"));
-    document.getElementById("btn-demo-admin").addEventListener("click", () => demoSignIn("admin"));
-    const stuBtn = document.getElementById("btn-demo-student");
-    if (stuBtn) stuBtn.addEventListener("click", () => demoSignIn("student"));
+    document.querySelectorAll(".portal-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedPortal = btn.dataset.portal || "admin";
+        const meta = PORTAL_META[selectedPortal] || PORTAL_META.admin;
+        document.querySelectorAll(".portal-tab-btn").forEach((b) => {
+          const isAct = b === btn;
+          b.classList.toggle("active", isAct);
+          b.setAttribute("aria-pressed", isAct ? "true" : "false");
+        });
+        document.getElementById("login-error")?.classList.add("hidden");
+        const h = document.getElementById("signin-heading");
+        const s = document.getElementById("signin-subtitle");
+        const emailWrap = document.getElementById("login-id-field");
+        const emailLabel = document.getElementById("login-id-label");
+        const emailInput = document.getElementById("login-email");
+        const stuWrap = document.getElementById("login-student-field");
+        const stuInput = document.getElementById("login-student-id");
+        const pwLabel = document.getElementById("login-password-label");
+        const b = document.getElementById("btn-login-submit");
+        const hint = document.getElementById("portal-hint");
+        if (h) h.textContent = meta.heading;
+        if (s) s.textContent = meta.subtitle;
+        if (pwLabel) pwLabel.textContent = meta.pwLabel;
+        if (b) b.textContent = meta.btn;
+        if (hint) hint.textContent = meta.hint;
+        if (meta.isStudent) {
+          emailWrap?.classList.add("hidden");
+          emailInput.required = false;
+          stuWrap?.classList.remove("hidden");
+          stuInput.required = true;
+        } else {
+          stuWrap?.classList.add("hidden");
+          stuInput.required = false;
+          emailWrap?.classList.remove("hidden");
+          emailInput.required = true;
+          if (emailLabel) emailLabel.textContent = meta.idLabel;
+          emailInput.placeholder = meta.placeholder;
+        }
+      });
+    });
 
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const errBox = document.getElementById("login-error");
       errBox.classList.add("hidden");
-      const email = document.getElementById("login-email").value.trim();
       const password = document.getElementById("login-password").value;
+      const body = selectedPortal === "student"
+        ? {
+            portal: "student",
+            student_id: document.getElementById("login-student-id").value.trim(),
+            email: "",
+            password,
+          }
+        : {
+            portal: selectedPortal,
+            email: document.getElementById("login-email").value.trim(),
+            password,
+          };
       try {
-        const res = await API.post("/api/auth/login", { email, password });
+        const res = await API.post("/api/auth/login", body);
         await startSession(res.token, res.user);
       } catch (err) {
         errBox.textContent = err.message;
@@ -378,17 +459,33 @@ const App = (() => {
       }
     });
 
+    const bootstrapForm = document.getElementById("bootstrap-form");
+    if (bootstrapForm) {
+      bootstrapForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errBox = document.getElementById("setup-error");
+        errBox.classList.add("hidden");
+        try {
+          const res = await API.post("/api/auth/bootstrap-admin", {
+            name: document.getElementById("setup-name").value.trim(),
+            email: document.getElementById("setup-email").value.trim(),
+            password: document.getElementById("setup-password").value,
+          });
+          await startSession(res.token, res.user);
+          UI.toast("Administrator account created. Upload an Excel or CSV file in Dataset Management to begin.", "success");
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove("hidden");
+        }
+      });
+    }
+
     document.getElementById("btn-logout").addEventListener("click", async () => {
       try { await API.post("/api/auth/logout", {}); } catch (_) {}
       API.setToken("");
       state.user = null;
       showLogin();
-    });
-
-    document.getElementById("btn-quick-switch").addEventListener("click", () => {
-      const cur = state.user?.role;
-      const target = cur === "teacher" ? "admin" : (cur === "admin" ? "student" : "teacher");
-      demoSignIn(target);
+      await refreshSetupScreen();
     });
 
     // Accessibility / Tier-3 Lite Mode popover
@@ -470,6 +567,7 @@ const App = (() => {
     const token = API.getToken();
     if (!token) {
       showLogin();
+      await refreshSetupScreen();
       return;
     }
     try {
@@ -485,6 +583,7 @@ const App = (() => {
     } catch (_) {
       API.setToken("");
       showLogin();
+      await refreshSetupScreen();
     }
   }
 
@@ -534,67 +633,8 @@ const App = (() => {
           `;
         }).join("")}
       </div>
-      <div style="margin-top:16px;font-size:12.5px;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span>${loggedIn ? "Click any step to jump straight to that feature." : "Sign in above to explore each step live."}</span>
-        <button type="button" class="btn btn-outline btn-sm" onclick="App.openCaseStudyModal()">View 100-Student Example →</button>
-      </div>
-    `);
-  }
-
-  // PPT Slide 5: Illustrative Real-Life Example (clearly labeled hypothetical)
-  function openCaseStudyModal() {
-    UI.openModal("Real-Life Example: 100 Mathematics Students", `
-      <div class="info-banner amber" style="margin-bottom:14px;">
-        <div>
-          <strong>HYPOTHETICAL EXAMPLE · NOT EXPERIMENTAL RESULTS</strong>
-          This classroom story illustrates how EDULERT turns exam scores into exact topic gaps and measurable follow-up support.
-        </div>
-      </div>
-      <div class="grid grid-2">
-        <div>
-          <h4 style="margin-bottom:4px;">Students Struggling (out of 100)</h4>
-          <p class="muted" style="font-size:12px;">The other 25 students perform well across these topics.</p>
-          <div class="case-bars">
-            <div class="case-bar-row">
-              <div class="case-bar-meta"><span>Differentiation (Chain Rule)</span><span>35 students · <strong>HIGH</strong></span></div>
-              <div class="case-bar-track"><div class="case-bar-fill high" style="width:35%"></div></div>
-            </div>
-            <div class="case-bar-row">
-              <div class="case-bar-meta"><span>Integration</span><span>25 students · <strong>MEDIUM</strong></span></div>
-              <div class="case-bar-track"><div class="case-bar-fill med" style="width:25%"></div></div>
-            </div>
-            <div class="case-bar-row">
-              <div class="case-bar-meta"><span>Matrices</span><span>15 students · <strong>LOW</strong></span></div>
-              <div class="case-bar-track"><div class="case-bar-fill low" style="width:15%"></div></div>
-            </div>
-          </div>
-          <div class="topic-chip-row">
-            <span class="topic-chip high">Differentiation · HIGH</span>
-            <span class="topic-chip med">Integration · MEDIUM</span>
-            <span class="topic-chip low">Matrices · LOW</span>
-          </div>
-        </div>
-        <div>
-          <h4 style="margin-bottom:6px;">What EDULERT Does</h4>
-          <ol style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:var(--text-secondary);">
-            <li>Finds <b>Differentiation</b> as the biggest learning gap.</li>
-            <li>Pinpoints the cause, such as the <b>Chain Rule</b>.</li>
-            <li>Groups learners needing support (when individual IDs exist).</li>
-            <li>Predicts future difficulty from past assessment patterns.</li>
-            <li>Suggests Chain Rule exercises, solved examples &amp; revision.</li>
-            <li>Tracks progress with follow-up tests after support.</li>
-          </ol>
-        </div>
-      </div>
-      <div class="before-after-grid">
-        <div class="ba-card before">
-          <h4>Before Support</h4>
-          <p>Students repeat the same mistakes in differentiation problems, and teachers only discover the gap after exams.</p>
-        </div>
-        <div class="ba-card after">
-          <h4>After Support</h4>
-          <p>Students get targeted Chain Rule practice, then a follow-up assessment measures whether performance improved.</p>
-        </div>
+      <div style="margin-top:16px;font-size:12.5px;color:var(--text-muted);">
+        <span>${loggedIn ? "Click any step to jump straight to that feature." : "Sign in above to use each step with real uploaded data."}</span>
       </div>
     `);
   }
@@ -616,7 +656,6 @@ const App = (() => {
     setFilters,
     renderCycleStrip,
     openWorkflowModal,
-    openCaseStudyModal,
     currentView: () => state.view,
     currentUser: () => state.user,
   };

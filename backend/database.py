@@ -310,11 +310,141 @@ def init_db() -> None:
         elif "student_id" not in users_cols:
             conn.execute("ALTER TABLE users ADD COLUMN student_id TEXT DEFAULT ''")
 
-        # Additive migration: add optional section column to assessments for Class/Section analysis
+        # Additive migration: add optional section, student_name, sheet_name columns to assessments
         assess_cols = {r[1] for r in conn.execute("PRAGMA table_info(assessments)").fetchall()}
         if "section" not in assess_cols:
             conn.execute("ALTER TABLE assessments ADD COLUMN section TEXT")
+        if "student_name" not in assess_cols:
+            conn.execute("ALTER TABLE assessments ADD COLUMN student_name TEXT")
+        if "sheet_name" not in assess_cols:
+            conn.execute("ALTER TABLE assessments ADD COLUMN sheet_name TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assess_class_section ON assessments(dataset_id, grade, section);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assess_subj_topic ON assessments(dataset_id, subject, topic);")
+
+        # Additive migration: dataset provenance, checksum, version, sheet metadata
+        ds_cols = {r[1] for r in conn.execute("PRAGMA table_info(datasets)").fetchall()}
+        for cname, cdef in [
+            ("file_sha256", "TEXT DEFAULT ''"),
+            ("version", "INTEGER DEFAULT 1"),
+            ("sheet_name", "TEXT DEFAULT ''"),
+            ("sheet_names_json", "TEXT DEFAULT '[]'"),
+            ("provenance", "TEXT DEFAULT 'school_upload'"),
+            ("original_file_path", "TEXT DEFAULT ''"),
+            ("record_summary_json", "TEXT DEFAULT '{}'"),
+        ]:
+            if cname not in ds_cols:
+                conn.execute(f"ALTER TABLE datasets ADD COLUMN {cname} {cdef}")
+
+        # Production tables: import jobs, analytics snapshots, external datasets (OULAD), model registry, audit logs
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS import_jobs (
+                job_id TEXT PRIMARY KEY,
+                dataset_id INTEGER,
+                file_name TEXT NOT NULL,
+                file_sha256 TEXT DEFAULT '',
+                sheet_name TEXT DEFAULT '',
+                status TEXT NOT NULL CHECK(status IN ('queued', 'inspecting', 'validating', 'importing', 'analyzing', 'completed', 'failed')),
+                progress_pct INTEGER DEFAULT 0,
+                message TEXT DEFAULT '',
+                report_json TEXT DEFAULT '{}',
+                error_detail TEXT DEFAULT '',
+                created_by TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (dataset_id) REFERENCES datasets(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS analytics_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dataset_id INTEGER NOT NULL,
+                snapshot_type TEXT NOT NULL,
+                scope_key TEXT NOT NULL DEFAULT 'all',
+                payload_json TEXT NOT NULL,
+                computed_at TEXT NOT NULL,
+                UNIQUE(dataset_id, snapshot_type, scope_key),
+                FOREIGN KEY (dataset_id) REFERENCES datasets(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS external_datasets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source_url TEXT DEFAULT '',
+                license TEXT DEFAULT '',
+                version TEXT DEFAULT '',
+                domain_note TEXT DEFAULT '',
+                files_json TEXT DEFAULT '[]',
+                checksums_json TEXT DEFAULT '{}',
+                row_summary_json TEXT DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'imported',
+                imported_by TEXT DEFAULT '',
+                imported_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_registry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_key TEXT NOT NULL UNIQUE,
+                algorithm TEXT NOT NULL CHECK(algorithm IN ('logistic_regression', 'random_forest', 'knn')),
+                version TEXT NOT NULL,
+                source_dataset TEXT NOT NULL,
+                external_dataset_id INTEGER,
+                target_definition TEXT DEFAULT '',
+                feature_schema_json TEXT NOT NULL,
+                metrics_json TEXT NOT NULL,
+                compatibility_note TEXT DEFAULT '',
+                artifact_path TEXT NOT NULL,
+                is_active INTEGER DEFAULT 0,
+                trained_by TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (external_dataset_id) REFERENCES external_datasets(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_email TEXT DEFAULT '',
+                actor_role TEXT DEFAULT '',
+                action TEXT NOT NULL,
+                resource_type TEXT DEFAULT '',
+                resource_id TEXT DEFAULT '',
+                details TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS teacher_student_assignments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                teacher_user_id INTEGER NOT NULL,
+                student_id TEXT NOT NULL,
+                assigned_by TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(teacher_user_id, student_id),
+                FOREIGN KEY (teacher_user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_tsa_teacher ON teacher_student_assignments(teacher_user_id);
+            """
+        )
+
+
+def log_audit(
+    conn: sqlite3.Connection,
+    actor_email: str,
+    actor_role: str,
+    action: str,
+    resource_type: str = "",
+    resource_id: str = "",
+    details: str = "",
+) -> None:
+    try:
+        conn.execute(
+            """
+            INSERT INTO audit_logs (actor_email, actor_role, action, resource_type, resource_id, details, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (actor_email, actor_role, action, resource_type, str(resource_id), details[:500], utc_now()),
+        )
+    except Exception:
+        pass
 
 
 def serialize_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -353,6 +483,12 @@ def serialize_dataset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "missing_summary": json.loads(data.get("missing_summary_json") or "{}"),
         "column_mapping": json.loads(data.get("column_mapping_json") or "{}"),
         "schema_flags": json.loads(data.get("schema_flags_json") or "{}"),
+        "file_sha256": data.get("file_sha256") or "",
+        "version": int(data.get("version") or 1),
+        "sheet_name": data.get("sheet_name") or "",
+        "sheet_names": json.loads(data.get("sheet_names_json") or "[]"),
+        "provenance": data.get("provenance") or ("school_upload" if data["source_type"] == "uploaded" else "legacy_demo"),
+        "record_summary": json.loads(data.get("record_summary_json") or "{}"),
         "is_active": bool(data.get("is_active", 0)),
     }
 

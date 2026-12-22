@@ -22,6 +22,7 @@ CANONICAL_FIELDS: list[dict[str, Any]] = [
     {"key": "marks_obtained", "label": "Marks Obtained", "required": True, "description": "Numeric score earned by the learner or group."},
     {"key": "max_marks", "label": "Maximum Marks", "required": False, "description": "Total possible marks. Defaults to 100 if omitted (with a warning)."},
     {"key": "student_id", "label": "Student ID (Anonymised)", "required": False, "description": "Optional unique learner code. If absent, analysis switches to group/class level."},
+    {"key": "student_name", "label": "Student Name", "required": False, "description": "Optional learner name (stored securely; never exposed publicly)."},
     {"key": "grade", "label": "Grade / Class", "required": False, "description": "e.g., Class 10, Grade 7, Year 9."},
     {"key": "section", "label": "Section", "required": False, "description": "e.g., 10-A, 10-B, 10-C, 10-D."},
     {"key": "school_id", "label": "School ID", "required": False, "description": "School code or name."},
@@ -36,6 +37,7 @@ CANONICAL_FIELDS: list[dict[str, Any]] = [
 
 SYNONYMS: dict[str, list[str]] = {
     "student_id": ["student_id", "studentid", "student", "learner_id", "learner", "roll_no", "roll", "pupil_id", "id", "anon_id", "anonymised_id", "child_id"],
+    "student_name": ["student_name", "learner_name", "full_name", "pupil_name", "name"],
     "grade": ["grade", "class", "standard", "std", "year_group", "level", "grade_level", "class_name"],
     "section": ["section", "class_section", "division", "batch", "sec", "group_section", "cohort"],
     "school_id": ["school_id", "schoolid", "school_code", "sch_id", "udise", "campus_id", "school"],
@@ -203,17 +205,59 @@ def _norm_col(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(name).strip().lower()).strip("_")
 
 
-def parse_tabular_file(file_bytes: bytes, filename: str) -> pd.DataFrame:
+def sanitize_csv_cell(val: Any) -> Any:
+    """Prevent CSV formula injection when exporting spreadsheet cells."""
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
+
+
+def inspect_excel_workbook(file_bytes: bytes, filename: str) -> dict[str, Any]:
+    """Inspect sheet names, dimensions, and empty row/col counts for .xlsx/.xlsm/.csv files."""
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext in ("csv", "txt"):
+        return {"is_excel": False, "sheet_names": ["CSV"], "active_sheet": "CSV", "sheets": []}
+    if ext in ("xlsx", "xlsm"):
+        if not file_bytes.startswith(b"PK\x03\x04"):
+            raise ValueError("Invalid Excel file signature. Please upload a genuine .xlsx/.xlsm workbook.")
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        try:
+            sheet_info = []
+            for sname in wb.sheetnames:
+                ws = wb[sname]
+                sheet_info.append({
+                    "name": sname,
+                    "max_row": int(ws.max_row or 0),
+                    "max_col": int(ws.max_column or 0),
+                })
+            return {
+                "is_excel": True,
+                "sheet_names": list(wb.sheetnames),
+                "active_sheet": wb.sheetnames[0] if wb.sheetnames else "",
+                "sheets": sheet_info,
+            }
+        finally:
+            wb.close()
+    return {"is_excel": False, "sheet_names": [], "active_sheet": "", "sheets": []}
+
+
+def parse_tabular_file(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: str | None = None,
+) -> pd.DataFrame:
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
     buf = io.BytesIO(file_bytes)
     if ext in ("csv", "txt"):
         if b"\x00" in file_bytes[:4096]:
             raise ValueError("This file appears to be binary rather than a plain-text CSV. Please upload a valid UTF-8 CSV or .xlsx file.")
-        # Handle UTF-8 BOM or latin-1 fallback
         for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
             try:
                 buf.seek(0)
-                return pd.read_csv(buf, encoding=enc)
+                df = pd.read_csv(buf, encoding=enc)
+                df = df.dropna(how="all").dropna(axis=1, how="all")
+                return df
             except UnicodeDecodeError:
                 continue
         raise ValueError("Unable to decode CSV file encoding. Please save it as UTF-8 CSV.")
@@ -221,7 +265,12 @@ def parse_tabular_file(file_bytes: bytes, filename: str) -> pd.DataFrame:
         if not file_bytes.startswith(b"PK\x03\x04"):
             raise ValueError("Invalid Excel file signature. Please upload a genuine .xlsx workbook.")
         try:
-            return pd.read_excel(buf, engine="openpyxl")
+            target_sheet = sheet_name if sheet_name else 0
+            df = pd.read_excel(buf, sheet_name=target_sheet, engine="openpyxl")
+            df = df.dropna(how="all").dropna(axis=1, how="all")
+            return df
+        except ValueError as exc:
+            raise ValueError(f"Unable to read sheet '{sheet_name}': {exc}") from exc
         except Exception as exc:
             raise ValueError(f"Unable to read Excel file: {exc}") from exc
     elif ext == "xls":
@@ -498,8 +547,24 @@ def ingest_dataframe(
     drop_duplicates: bool = True,
     skip_invalid_rows: bool = True,
     activate: bool = True,
+    file_sha256: str = "",
+    sheet_name: str = "",
+    sheet_names: list[str] | None = None,
+    original_file_path: str = "",
+    provenance: str = "school_upload",
+    allow_duplicate_file: bool = False,
 ) -> dict[str, Any]:
-    """Normalize, validate, and commit uploaded dataset to SQLite."""
+    """Normalize, validate, transactionally commit dataset, and auto-generate analytics snapshots."""
+    if file_sha256 and not allow_duplicate_file:
+        dup = conn.execute(
+            "SELECT id, name, uploaded_at FROM datasets WHERE file_sha256 = ? AND sheet_name = ? LIMIT 1",
+            (file_sha256, sheet_name or ""),
+        ).fetchone()
+        if dup:
+            raise ValueError(
+                f"This exact file (sheet '{sheet_name or 'default'}') was already imported as '{dup['name']}' on {str(dup['uploaded_at'])[:10]} (Dataset #{dup['id']})."
+            )
+
     columns = [str(c) for c in df.columns]
     df_work = df.copy()
     df_work.columns = columns
@@ -519,6 +584,7 @@ def ingest_dataframe(
     skipped = 0
     seen_flags = {
         "has_student_id": False,
+        "has_student_name": False,
         "has_grade": False,
         "has_section": False,
         "has_school_id": False,
@@ -531,7 +597,17 @@ def ingest_dataframe(
         "has_attendance": False,
     }
 
-    for _, row in df_work.iterrows():
+    # Pre-parse dates vectorized for large datasets
+    date_col = clean_map.get("assessment_date")
+    parsed_dates_list: list[str | None] = [None] * len(df_work)
+    acad_years_list: list[str | None] = [None] * len(df_work)
+    if date_col:
+        dt_series = pd.to_datetime(df_work[date_col], errors="coerce", format="mixed")
+        parsed_dates_list = [d.strftime("%Y-%m-%d") if pd.notna(d) else None for d in dt_series]
+        acad_years_list = [_derive_academic_year(pd_s) if pd_s else None for pd_s in parsed_dates_list]
+
+    raw_rows = df_work.to_dict("records")
+    for idx, row in enumerate(raw_rows):
         raw_marks = row[marks_col]
         try:
             marks_val = float(raw_marks)
@@ -565,6 +641,7 @@ def ingest_dataframe(
             return _clean_text(row[col]) if col else None
 
         student_id = get_field("student_id")
+        student_name = get_field("student_name")
         grade = get_field("grade")
         section = get_field("section")
         school_id = get_field("school_id")
@@ -573,21 +650,14 @@ def ingest_dataframe(
         subject = get_field("subject")
         topic = get_field("topic")
         assessment_name = get_field("assessment_name")
-        raw_date = get_field("assessment_date")
         gender = get_field("gender")
-
-        parsed_date = None
-        acad_year = None
-        if raw_date:
-            try:
-                dt = pd.to_datetime(raw_date, format="mixed")
-                parsed_date = dt.strftime("%Y-%m-%d")
-                acad_year = _derive_academic_year(parsed_date)
-            except Exception:
-                parsed_date = None
+        parsed_date = parsed_dates_list[idx]
+        acad_year = acad_years_list[idx]
 
         if student_id:
             seen_flags["has_student_id"] = True
+        if student_name:
+            seen_flags["has_student_name"] = True
         if grade:
             seen_flags["has_grade"] = True
         if section:
@@ -615,6 +685,7 @@ def ingest_dataframe(
             (
                 None,
                 student_id,
+                student_name,
                 grade,
                 section,
                 school_id,
@@ -629,12 +700,19 @@ def ingest_dataframe(
                 round(max_val, 2),
                 pct,
                 gender,
+                sheet_name or "",
                 row_hash,
             )
         )
 
     if not records_to_insert:
         raise ValueError("No valid assessment records remained after validation rules were applied.")
+
+    prev_ver_row = conn.execute(
+        "SELECT COALESCE(MAX(version), 0) FROM datasets WHERE LOWER(name) = LOWER(?)",
+        ((dataset_name.strip() or file_name),),
+    ).fetchone()
+    next_version = int(prev_ver_row[0] or 0) + 1
 
     if activate:
         conn.execute("UPDATE datasets SET is_active = 0")
@@ -645,8 +723,9 @@ def ingest_dataframe(
         INSERT INTO datasets (
             name, description, source_type, file_name, uploaded_by, uploaded_at,
             row_count, skipped_rows, duplicate_count, quality_score,
-            warnings_json, missing_summary_json, column_mapping_json, schema_flags_json, is_active
-        ) VALUES (?, ?, 'uploaded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            warnings_json, missing_summary_json, column_mapping_json, schema_flags_json,
+            file_sha256, version, sheet_name, sheet_names_json, provenance, original_file_path, is_active
+        ) VALUES (?, ?, 'uploaded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             dataset_name.strip() or file_name,
@@ -662,6 +741,12 @@ def ingest_dataframe(
             json.dumps(report["missing_summary"]),
             json.dumps(clean_map),
             json.dumps(seen_flags),
+            file_sha256 or "",
+            next_version,
+            sheet_name or "",
+            json.dumps(sheet_names or []),
+            provenance,
+            original_file_path or "",
             1 if activate else 0,
         ),
     )
@@ -670,10 +755,10 @@ def ingest_dataframe(
     conn.executemany(
         """
         INSERT INTO assessments (
-            dataset_id, student_id, grade, section, school_id, school_name, region,
+            dataset_id, student_id, student_name, grade, section, school_id, school_name, region,
             subject, topic, assessment_name, assessment_date, academic_year,
-            marks_obtained, max_marks, percentage, gender, row_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            marks_obtained, max_marks, percentage, gender, sheet_name, row_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [(dataset_id, *r[1:]) for r in records_to_insert],
     )
@@ -681,7 +766,53 @@ def ingest_dataframe(
     from .database import serialize_dataset
 
     row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+    ds_obj = serialize_dataset(row)
+    summary_bundle = compute_auto_analytics_bundle(conn, ds_obj)
+    conn.execute(
+        "UPDATE datasets SET record_summary_json = ? WHERE id = ?",
+        (json.dumps(summary_bundle["record_summary"]), dataset_id),
+    )
+    row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
     return serialize_dataset(row)
+
+
+def compute_auto_analytics_bundle(conn: sqlite3.Connection, dataset: dict[str, Any]) -> dict[str, Any]:
+    """Automatically calculate & persist reproducible analytics snapshots right after dataset import."""
+    ds_id = dataset["id"]
+    admin_user = {"role": "admin", "email": "system@edulert", "school_ids": [], "grades": [], "subjects": []}
+    class_view = compute_class_management_view(conn, dataset, admin_user, filters={})
+    overall_view = compute_overall_analysis(conn, dataset, admin_user, filters={})
+    now = utc_now()
+
+    record_summary = {
+        "row_count": int(dataset.get("row_count") or 0),
+        "avg_score": overall_view["kpis"]["avg_score"] if not overall_view.get("empty") else None,
+        "unique_students": overall_view["kpis"]["unique_students"] if not overall_view.get("empty") else 0,
+        "high_risk_count": overall_view["kpis"]["high_risk_count"] if not overall_view.get("empty") else 0,
+        "weakest_topic": overall_view["kpis"]["weakest_topic"] if not overall_view.get("empty") else None,
+        "completeness_pct": overall_view["kpis"]["completeness_pct"] if not overall_view.get("empty") else 0.0,
+        "grades": [g["grade"] for g in class_view["catalog"]["available_grades"]],
+        "sections": class_view["catalog"]["available_sections"],
+        "subjects": class_view["catalog"]["available_subjects"],
+        "has_class_10": class_view["catalog"]["has_class_10"],
+        "weekly_cadence": overall_view["weekly"]["cadence"] if not overall_view.get("empty") else "none",
+    }
+
+    for stype, payload in (
+        ("class_management", class_view),
+        ("overall_analysis", overall_view),
+    ):
+        conn.execute(
+            """
+            INSERT INTO analytics_snapshots (dataset_id, snapshot_type, scope_key, payload_json, computed_at)
+            VALUES (?, ?, 'all', ?, ?)
+            ON CONFLICT(dataset_id, snapshot_type, scope_key)
+            DO UPDATE SET payload_json = excluded.payload_json, computed_at = excluded.computed_at
+            """,
+            (ds_id, stype, json.dumps(payload), now),
+        )
+
+    return {"record_summary": record_summary, "computed_at": now}
 
 
 # ---------------------------------------------------------------------------
@@ -701,24 +832,46 @@ def load_filtered_df(
     filters = filters or {}
 
     if respect_teacher_scope and user and user.get("role") == "teacher":
-        school_ids = user.get("school_ids") or []
-        grades = user.get("grades") or []
-        subjects = user.get("subjects") or []
-        # Apply teacher scope only when dataset actually contains those columns
+        # Strip wildcard values like "All" / "*" so they mean unrestricted instead of literal SQL match
+        def _clean_scope(vals: list[str]) -> list[str]:
+            return [v for v in (vals or []) if str(v).strip().lower() not in ("", "all", "*")]
+
+        school_ids = _clean_scope(user.get("school_ids") or [])
+        grades = _clean_scope(user.get("grades") or [])
+        subjects = _clean_scope(user.get("subjects") or [])
+
         ds_row = conn.execute("SELECT schema_flags_json FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
         flags = json.loads(ds_row[0] or "{}") if ds_row else {}
-        if school_ids and flags.get("has_school_id"):
-            ph = ",".join("?" for _ in school_ids)
-            clauses.append(f"school_id IN ({ph})")
-            params.extend(school_ids)
-        if grades and flags.get("has_grade"):
-            ph = ",".join("?" for _ in grades)
-            clauses.append(f"grade IN ({ph})")
-            params.extend(grades)
-        if subjects and flags.get("has_subject"):
-            ph = ",".join("?" for _ in subjects)
-            clauses.append(f"subject IN ({ph})")
-            params.extend(subjects)
+
+        # Direct Teacher <-> Student assignment takes priority when configured by Admin
+        assigned_sids: list[str] = []
+        if user.get("id") and flags.get("has_student_id"):
+            try:
+                rows_tsa = conn.execute(
+                    "SELECT student_id FROM teacher_student_assignments WHERE teacher_user_id = ?",
+                    (user["id"],),
+                ).fetchall()
+                assigned_sids = [str(r[0]) for r in rows_tsa if r[0]]
+            except Exception:
+                assigned_sids = []
+
+        if assigned_sids:
+            ph = ",".join("?" for _ in assigned_sids)
+            clauses.append(f"student_id IN ({ph})")
+            params.extend(assigned_sids)
+        else:
+            if school_ids and flags.get("has_school_id"):
+                ph = ",".join("?" for _ in school_ids)
+                clauses.append(f"school_id IN ({ph})")
+                params.extend(school_ids)
+            if grades and flags.get("has_grade"):
+                ph = ",".join("?" for _ in grades)
+                clauses.append(f"grade IN ({ph})")
+                params.extend(grades)
+            if subjects and flags.get("has_subject"):
+                ph = ",".join("?" for _ in subjects)
+                clauses.append(f"subject IN ({ph})")
+                params.extend(subjects)
 
     for col in ("region", "school_id", "grade", "section", "subject", "topic", "assessment_name", "academic_year", "gender"):
         val = filters.get(col)

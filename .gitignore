@@ -20,6 +20,8 @@ env/
 uploads/*
 !uploads/.gitkeep
 backups/
+data/
+logs/
 
 # IDE & OS
 .vscode/

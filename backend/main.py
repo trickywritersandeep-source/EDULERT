@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import logging
 import os
 import secrets
+import shutil
 import time
+import zipfile
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -15,13 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .analytics import (
+    compute_auto_analytics_bundle,
     compute_class_management_view,
     compute_dashboard_summary,
     compute_learning_gap_groups,
@@ -32,10 +37,20 @@ from .analytics import (
     detect_faculty_training_alerts,
     get_filter_options,
     ingest_dataframe,
+    inspect_excel_workbook,
     load_filtered_df,
     parse_tabular_file,
     run_what_if_simulation,
+    sanitize_csv_cell,
     validate_dataframe,
+)
+from .oulad import (
+    OULAD_DIR,
+    REQUIRED_OULAD_FILES,
+    list_model_registry,
+    predict_oulad_profile,
+    train_oulad_models,
+    validate_oulad_directory,
 )
 from .intelligence import (
     clear_intelligence_cache,
@@ -56,16 +71,32 @@ from .database import (
     get_db,
     hash_password,
     init_db,
+    log_audit,
     serialize_dataset,
     serialize_user,
     utc_now,
     verify_password,
 )
-from .sample_data import generate_sample_csv_template, seed_demo_dataset, seed_demo_users
+from .sample_data import generate_excel_template_bytes, generate_sample_csv_template
 
 FRONTEND_DIR = BASE_DIR / "frontend"
-UPLOAD_CACHE_DIR = BASE_DIR / "uploads"
+_DATA_ROOT = Path(os.environ["EDULERT_DATA_DIR"]) if os.environ.get("EDULERT_DATA_DIR") else BASE_DIR
+UPLOAD_CACHE_DIR = Path(os.environ.get("EDULERT_UPLOAD_DIR", str(_DATA_ROOT / "uploads")))
+UPLOAD_ARCHIVE_DIR = UPLOAD_CACHE_DIR / "archive"
+LOG_DIR = Path(os.environ.get("EDULERT_LOG_DIR", str(_DATA_ROOT / "logs")))
 UPLOAD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_DIR / "edulert.log", encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("edulert")
 
 
 SESSION_TTL_DAYS = 7
@@ -117,18 +148,41 @@ def _get_staged_upload(conn, upload_id: str) -> dict[str, Any] | None:
 async def lifespan(_app: FastAPI):
     init_db()
     with get_db() as conn:
-        seed_demo_users(conn)
-        seed_demo_dataset(conn)
         _cleanup_expired(conn)
+        # Optional production bootstrap strictly via environment variables when NO users exist yet
+        user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        env_email = (os.environ.get("EDULERT_ADMIN_EMAIL") or "").strip().lower()
+        env_pass = os.environ.get("EDULERT_ADMIN_PASSWORD") or ""
+        env_name = (os.environ.get("EDULERT_ADMIN_NAME") or "System Administrator").strip()
+        if user_count == 0 and env_email and len(env_pass) >= 8:
+            conn.execute(
+                """
+                INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+                VALUES (?, ?, ?, 'admin', 'System Administrator', '[]', '[]', '[]', 'All Regions', '', 0, ?)
+                """,
+                (env_name, env_email, hash_password(env_pass), utc_now()),
+            )
+            log_audit(conn, env_email, "admin", "env_bootstrap_admin", "user", env_email, "Initial admin created via environment variables.")
+            logger.info("Initial administrator account bootstrapped from environment variables.")
+        logger.info("EDULERT started cleanly (no demo data seeded automatically). users=%d", conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
     yield
 
 
 app = FastAPI(
     title="EDULERT API",
-    description="Educational Analytics & Early-Warning Platform",
-    version="1.0.0",
+    description="Production Educational Analytics & Early-Warning Platform",
+    version="2.0.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(Exception)
+async def safe_global_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled server error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal server error occurred. Please try again or contact an administrator."},
+    )
 
 _ALLOWED_ORIGINS = [
     o.strip()
@@ -140,7 +194,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -157,8 +211,18 @@ async def security_headers_middleware(request: Request, call_next):
 
 # Simple sliding-window failed-login rate limiter (zero extra deps)
 _FAILED_LOGINS: dict[str, list[float]] = defaultdict(list)
-_RATE_WINDOW_SEC = 300.0
-_MAX_FAILED_ATTEMPTS = 15
+_RATE_WINDOW_SEC = float(os.environ.get("EDULERT_LOGIN_WINDOW_SEC", "300"))
+_MAX_FAILED_ATTEMPTS = int(os.environ.get("EDULERT_MAX_FAILED_LOGINS", "8"))
+_TRUST_PROXY = os.environ.get("EDULERT_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _get_client_ip(request: Request) -> str:
+    """Return real client IP safely: honor X-Forwarded-For ONLY when EDULERT_TRUST_PROXY=true."""
+    if _TRUST_PROXY:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def _check_login_rate_limit(key: str) -> None:
@@ -234,17 +298,23 @@ def require_educator(user: dict[str, Any] = Depends(get_current_user)) -> dict[s
 # ---------------------------------------------------------------------------
 
 class LoginRequest(BaseModel):
-    email: str
+    email: str = ""
     password: str
+    portal: str | None = Field(default=None, pattern="^(admin|teacher|student)$")
+    student_id: str | None = None
 
 
-class DemoLoginRequest(BaseModel):
-    role: str = Field(..., pattern="^(teacher|admin|student)$")
+class BootstrapAdminRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=8, max_length=128)
+    title: str = "System Administrator"
 
 
 class RevalidateRequest(BaseModel):
     upload_id: str
     mapping: dict[str, str]
+    sheet_name: str | None = None
 
 
 class CommitDatasetRequest(BaseModel):
@@ -252,7 +322,11 @@ class CommitDatasetRequest(BaseModel):
     dataset_name: str
     description: str = ""
     mapping: dict[str, str]
+    sheet_name: str | None = None
     drop_duplicates: bool = True
+    skip_invalid_rows: bool = True
+    activate: bool = True
+    allow_duplicate_file: bool = False
     skip_invalid_rows: bool = True
     activate: bool = True
 
@@ -430,10 +504,74 @@ def health():
 # Auth Endpoints
 # ---------------------------------------------------------------------------
 
+@app.get("/api/auth/setup-status")
+def auth_setup_status():
+    """Report whether first-run administrator setup is needed (leaks zero user secrets)."""
+    with get_db() as conn:
+        user_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        ds_count = int(conn.execute("SELECT COUNT(*) FROM datasets WHERE source_type = 'uploaded'").fetchone()[0])
+    return {
+        "needs_setup": user_count == 0,
+        "has_dataset": ds_count > 0,
+    }
+
+
+@app.post("/api/auth/bootstrap-admin")
+def bootstrap_admin(payload: BootstrapAdminRequest):
+    """Create the initial administrator account ONLY when no users exist in the database."""
+    email = payload.email.strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    with get_db() as conn:
+        existing_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        if existing_count > 0:
+            raise HTTPException(status_code=403, detail="Initial setup is already completed. Please sign in normally.")
+        cur = conn.execute(
+            """
+            INSERT INTO users (name, email, password_hash, role, title, school_ids_json, grades_json, subjects_json, region, student_id, is_demo, created_at)
+            VALUES (?, ?, ?, 'admin', ?, '[]', '[]', '[]', 'All Regions', '', 0, ?)
+            """,
+            (payload.name.strip(), email, hash_password(payload.password), payload.title.strip() or "System Administrator", utc_now()),
+        )
+        uid = int(cur.lastrowid)
+        token = secrets.token_urlsafe(32)
+        conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, uid, utc_now()))
+        log_audit(conn, email, "admin", "bootstrap_admin", "user", uid, "Created initial administrator account.")
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    return {"token": token, "user": serialize_user(row)}
+
+
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, request: Request):
+    portal = payload.portal
+    client_ip = _get_client_ip(request)
+    if portal == "student":
+        sid = (payload.student_id or payload.email or "").strip()
+        if not sid:
+            raise HTTPException(status_code=400, detail="Please enter your Student ID / Roll Number.")
+        rate_key = f"{client_ip}:stu:{sid.lower()}"
+        _check_login_rate_limit(rate_key)
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE role = 'student' AND LOWER(student_id) = LOWER(?)",
+                (sid,),
+            ).fetchone()
+            if not row or not verify_password(payload.password, row["password_hash"]):
+                _record_login_failure(rate_key)
+                raise HTTPException(status_code=401, detail="Invalid Student ID or password.")
+            _clear_login_failures(rate_key)
+            token = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+                (token, row["id"], utc_now()),
+            )
+            log_audit(conn, row["email"], "student", "login", "session", row["id"], f"Student portal sign-in ({sid}) from {client_ip}")
+            return {"token": token, "user": serialize_user(row)}
+
     email = payload.email.strip().lower()
-    client_ip = request.client.host if request.client else "unknown"
+    if not email or "@" not in email:
+        label = "Faculty Email" if portal == "teacher" else "Administrator Email"
+        raise HTTPException(status_code=400, detail=f"Please enter a valid {label}.")
     rate_key = f"{client_ip}:{email}"
     _check_login_rate_limit(rate_key)
     with get_db() as conn:
@@ -444,34 +582,19 @@ def login(payload: LoginRequest, request: Request):
         if not row or not verify_password(payload.password, row["password_hash"]):
             _record_login_failure(rate_key)
             raise HTTPException(status_code=401, detail="Invalid email or password.")
+        if portal and row["role"] != portal:
+            _record_login_failure(rate_key)
+            raise HTTPException(
+                status_code=403,
+                detail=f"This account belongs to the {row['role'].title()} Portal. Please switch to the {row['role'].title()} Portal tab to sign in.",
+            )
         _clear_login_failures(rate_key)
         token = secrets.token_urlsafe(32)
         conn.execute(
             "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
             (token, row["id"], utc_now()),
         )
-        return {"token": token, "user": serialize_user(row)}
-
-
-@app.post("/api/auth/demo-login")
-def demo_login(payload: DemoLoginRequest):
-    email_map = {
-        "teacher": "teacher@edulert.demo",
-        "admin": "admin@edulert.demo",
-        "student": "student@edulert.demo",
-    }
-    email = email_map[payload.role]
-    with get_db() as conn:
-        row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
-        if not row:
-            row = conn.execute("SELECT * FROM users WHERE role = ? LIMIT 1", (payload.role,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="No demo account available for this role.")
-        token = secrets.token_urlsafe(32)
-        conn.execute(
-            "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-            (token, row["id"], utc_now()),
-        )
+        log_audit(conn, email, row["role"], "login", "session", row["id"], f"Signed in via {portal or row['role']} portal from {client_ip}")
         return {"token": token, "user": serialize_user(row)}
 
 
@@ -500,7 +623,11 @@ def dashboard_filters(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            return {"regions": [], "schools": [], "grades": [], "subjects": [], "topics": [], "academic_years": [], "genders": []}
+            return {
+                "options": {"regions": [], "schools": [], "grades": [], "sections": [], "subjects": [], "topics": [], "assessment_names": [], "academic_years": [], "genders": []},
+                "schema_flags": {},
+                "dataset": None,
+            }
         opts = get_filter_options(conn, ds["id"], user=user if user["role"] == "teacher" else None)
     return {"options": opts, "schema_flags": ds["schema_flags"], "dataset": ds}
 
@@ -533,7 +660,11 @@ def dashboard_summary(
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            raise HTTPException(status_code=404, detail="No dataset loaded.")
+            return {
+                "empty": True,
+                "no_dataset": True,
+                "message": "No educational dataset has been uploaded yet. Upload an Excel or CSV file to begin analysis.",
+            }
         summary = compute_dashboard_summary(
             conn,
             ds,
@@ -1519,7 +1650,7 @@ def export_dataset_csv(dataset_id: int, user: dict[str, Any] = Depends(require_a
     cols = ["student_id", "grade", "school_id", "school_name", "region", "subject", "topic", "assessment_name", "assessment_date", "academic_year", "marks_obtained", "max_marks", "percentage", "gender"]
     w.writerow(cols)
     for r in rows:
-        w.writerow([r[c] if r[c] is not None else "" for c in cols])
+        w.writerow([sanitize_csv_cell(r[c]) if r[c] is not None else "" for c in cols])
     safe_stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (ds["name"] or f"dataset_{dataset_id}"))[:48]
     return StreamingResponse(
         io.BytesIO(out.getvalue().encode("utf-8")),
@@ -1538,9 +1669,227 @@ def download_sample_template():
     )
 
 
+@app.get("/api/datasets/excel-template")
+def download_excel_template():
+    """Download a clean multi-sheet .xlsx workbook ready for real school records."""
+    xlsx_bytes = generate_excel_template_bytes()
+    return StreamingResponse(
+        io.BytesIO(xlsx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="edulert_real_data_template.xlsx"'},
+    )
+
+
+def _update_import_job(
+    job_id: str,
+    status: str,
+    progress_pct: int,
+    message: str,
+    dataset_id: int | None = None,
+    report: dict[str, Any] | None = None,
+    error_detail: str = "",
+) -> None:
+    with get_db() as conn:
+        conn.execute(
+            """
+            UPDATE import_jobs
+            SET status = ?, progress_pct = ?, message = ?, dataset_id = COALESCE(?, dataset_id),
+                report_json = COALESCE(?, report_json), error_detail = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            (
+                status,
+                progress_pct,
+                message,
+                dataset_id,
+                json.dumps(report) if report is not None else None,
+                error_detail[:600],
+                utc_now(),
+                job_id,
+            ),
+        )
+
+
+def _run_auto_upload_job(
+    job_id: str,
+    archive_path: str,
+    filename: str,
+    file_sha256: str,
+    dataset_name: str,
+    description: str,
+    sheet_name: str | None,
+    drop_duplicates: bool,
+    skip_invalid_rows: bool,
+    activate: bool,
+    allow_duplicate_file: bool,
+    user_name: str,
+    user_email: str,
+    user_role: str,
+) -> dict[str, Any]:
+    raw_bytes = Path(archive_path).read_bytes()
+    try:
+        _update_import_job(job_id, "inspecting", 20, f"Inspecting workbook structure for '{filename}'...")
+        wb_info = inspect_excel_workbook(raw_bytes, filename)
+        chosen_sheet = sheet_name or (wb_info["active_sheet"] if wb_info["is_excel"] else "")
+        df = parse_tabular_file(raw_bytes, filename, sheet_name=chosen_sheet if wb_info["is_excel"] else None)
+        if df.empty or len(df.columns) == 0:
+            raise ValueError("The uploaded sheet contains no data rows or columns.")
+
+        _update_import_job(job_id, "validating", 45, f"Validating {len(df):,} rows and detecting columns...")
+        report = validate_dataframe(df)
+        report["workbook"] = wb_info
+        report["selected_sheet"] = chosen_sheet
+        if not report["can_import"]:
+            raise ValueError(
+                "Could not identify a numeric 'Marks Obtained' column automatically. "
+                "Use Manual Preview & Column Mapping to map your columns."
+            )
+
+        _update_import_job(job_id, "importing", 70, f"Storing validated records transactionally ({len(df):,} source rows)...")
+        with get_db() as conn:
+            dataset = ingest_dataframe(
+                conn,
+                df=df,
+                mapping=report["suggested_mapping"],
+                dataset_name=dataset_name or Path(filename).stem,
+                file_name=filename,
+                uploaded_by=user_name,
+                description=description,
+                drop_duplicates=drop_duplicates,
+                skip_invalid_rows=skip_invalid_rows,
+                activate=activate,
+                file_sha256=file_sha256,
+                sheet_name=chosen_sheet,
+                sheet_names=wb_info["sheet_names"],
+                original_file_path=archive_path,
+                provenance="school_upload",
+                allow_duplicate_file=allow_duplicate_file,
+            )
+            log_audit(conn, user_email, user_role, "auto_upload_dataset", "dataset", dataset["id"], f"{filename} ({dataset['row_count']} rows, sheet={chosen_sheet})")
+
+        clear_intelligence_cache()
+        _update_import_job(
+            job_id,
+            "completed",
+            100,
+            f"Imported {dataset['row_count']:,} records and computed analytics automatically.",
+            dataset_id=dataset["id"],
+            report={
+                "quality_score": report["quality_score"],
+                "warnings": report["warnings"],
+                "total_rows": report["total_rows"],
+                "valid_rows": dataset["row_count"],
+                "skipped_rows": dataset["skipped_rows"],
+                "duplicate_rows": report["duplicate_rows"],
+                "selected_sheet": chosen_sheet,
+                "sheet_names": wb_info["sheet_names"],
+                "record_summary": dataset.get("record_summary", {}),
+            },
+        )
+        return {"job_id": job_id, "status": "completed", "dataset": dataset, "report": report}
+    except Exception as exc:
+        logger.warning("Auto-upload job %s failed for %s: %s", job_id, filename, exc)
+        _update_import_job(job_id, "failed", 100, "Import failed.", error_detail=str(exc))
+        # Remove unused archive copy on failure to keep storage clean
+        try:
+            Path(archive_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+@app.post("/api/datasets/auto-upload")
+async def auto_upload_dataset(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    dataset_name: str = Form(""),
+    description: str = Form(""),
+    sheet_name: str = Form(""),
+    drop_duplicates: bool = Form(True),
+    skip_invalid_rows: bool = Form(True),
+    activate: bool = Form(True),
+    allow_duplicate_file: bool = Form(False),
+    async_mode: bool = Form(False),
+    user: dict[str, Any] = Depends(require_admin),
+):
+    """One-step automatic Excel/CSV upload -> inspect -> validate -> store -> auto-analyze."""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds the 25 MB limit.")
+
+    filename = Path(file.filename or "upload.xlsx").name
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext not in ("csv", "txt", "xlsx", "xlsm"):
+        raise HTTPException(status_code=400, detail="Unsupported file type. Please upload .xlsx, .xlsm, or .csv.")
+
+    file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    job_id = secrets.token_hex(10)
+    archive_path = UPLOAD_ARCHIVE_DIR / f"ds_{job_id}_{file_sha256[:12]}.{ext}"
+    archive_path.write_bytes(raw_bytes)
+
+    now = utc_now()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO import_jobs (job_id, file_name, file_sha256, sheet_name, status, progress_pct, message, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'queued', 5, 'Upload received. Starting automatic pipeline...', ?, ?, ?)
+            """,
+            (job_id, filename, file_sha256, sheet_name, user["name"], now, now),
+        )
+
+    # Background processing for explicitly async requests or large files (> 3 MB)
+    if async_mode or len(raw_bytes) > 3 * 1024 * 1024:
+        def _bg_wrapper():
+            try:
+                _run_auto_upload_job(
+                    job_id, str(archive_path), filename, file_sha256, dataset_name, description,
+                    sheet_name or None, drop_duplicates, skip_invalid_rows, activate, allow_duplicate_file,
+                    user["name"], user["email"], user["role"],
+                )
+            except Exception:
+                pass
+        background_tasks.add_task(_bg_wrapper)
+        return {"job_id": job_id, "status": "queued", "message": "Large dataset queued for background inspection, import, and automatic analysis."}
+
+    try:
+        return _run_auto_upload_job(
+            job_id, str(archive_path), filename, file_sha256, dataset_name, description,
+            sheet_name or None, drop_duplicates, skip_invalid_rows, activate, allow_duplicate_file,
+            user["name"], user["email"], user["role"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/datasets/jobs")
+def list_import_jobs(limit: int = Query(20, ge=1, le=100), user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM import_jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    jobs = []
+    for r in rows:
+        d = dict(r)
+        d["report"] = json.loads(d.pop("report_json") or "{}")
+        jobs.append(d)
+    return {"jobs": jobs}
+
+
+@app.get("/api/datasets/jobs/{job_id}")
+def get_import_job(job_id: str, user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        r = conn.execute("SELECT * FROM import_jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Import job not found.")
+    d = dict(r)
+    d["report"] = json.loads(d.pop("report_json") or "{}")
+    return d
+
+
 @app.post("/api/datasets/preview")
 async def preview_dataset_upload(
     file: UploadFile = File(...),
+    sheet_name: str = Form(""),
     user: dict[str, Any] = Depends(require_admin),
 ):
     raw_bytes = await file.read()
@@ -1551,18 +1900,19 @@ async def preview_dataset_upload(
 
     filename = Path(file.filename or "upload.csv").name
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
-    if ext not in ("csv", "txt", "xlsx", "xlsm", "xls"):
-        raise HTTPException(status_code=400, detail="Unsupported file type. Please upload a .csv or .xlsx file.")
+    if ext not in ("csv", "txt", "xlsx", "xlsm"):
+        raise HTTPException(status_code=400, detail="Unsupported file type. Please upload a .csv, .xlsx, or .xlsm file.")
     try:
-        df = parse_tabular_file(raw_bytes, filename)
+        wb_info = inspect_excel_workbook(raw_bytes, filename)
+        chosen_sheet = sheet_name or (wb_info["active_sheet"] if wb_info["is_excel"] else "")
+        df = parse_tabular_file(raw_bytes, filename, sheet_name=chosen_sheet if wb_info["is_excel"] else None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     if df.empty or len(df.columns) == 0:
-        raise HTTPException(status_code=400, detail="The uploaded file has no data rows or columns.")
+        raise HTTPException(status_code=400, detail="The uploaded file/sheet has no data rows or columns.")
 
     upload_id = secrets.token_hex(12)
-    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else "csv"
     temp_path = UPLOAD_CACHE_DIR / f"staged_{upload_id}.{ext}"
     temp_path.write_bytes(raw_bytes)
 
@@ -1579,6 +1929,8 @@ async def preview_dataset_upload(
     report = validate_dataframe(df)
     report["upload_id"] = upload_id
     report["file_name"] = filename
+    report["workbook"] = wb_info
+    report["selected_sheet"] = chosen_sheet
     return report
 
 
@@ -1589,10 +1941,14 @@ def revalidate_upload(payload: RevalidateRequest, user: dict[str, Any] = Depends
     if not meta or not Path(meta["file_path"]).exists():
         raise HTTPException(status_code=404, detail="Staged upload expired. Please re-upload the file.")
     raw = Path(meta["file_path"]).read_bytes()
-    df = parse_tabular_file(raw, meta["file_name"])
+    wb_info = inspect_excel_workbook(raw, meta["file_name"])
+    chosen_sheet = payload.sheet_name or (wb_info["active_sheet"] if wb_info["is_excel"] else None)
+    df = parse_tabular_file(raw, meta["file_name"], sheet_name=chosen_sheet if wb_info["is_excel"] else None)
     report = validate_dataframe(df, mapping=payload.mapping)
     report["upload_id"] = payload.upload_id
     report["file_name"] = meta["file_name"]
+    report["workbook"] = wb_info
+    report["selected_sheet"] = chosen_sheet or ""
     return report
 
 
@@ -1604,8 +1960,14 @@ def commit_dataset(payload: CommitDatasetRequest, user: dict[str, Any] = Depends
         raise HTTPException(status_code=404, detail="Staged upload expired. Please re-upload the file.")
 
     raw = Path(meta["file_path"]).read_bytes()
+    file_sha256 = hashlib.sha256(raw).hexdigest()
+    ext = meta["file_name"].lower().rsplit(".", 1)[-1] if "." in meta["file_name"] else "csv"
+    archive_path = UPLOAD_ARCHIVE_DIR / f"ds_{payload.upload_id}_{file_sha256[:12]}.{ext}"
     try:
-        df = parse_tabular_file(raw, meta["file_name"])
+        wb_info = inspect_excel_workbook(raw, meta["file_name"])
+        chosen_sheet = payload.sheet_name or (wb_info["active_sheet"] if wb_info["is_excel"] else "")
+        df = parse_tabular_file(raw, meta["file_name"], sheet_name=chosen_sheet if wb_info["is_excel"] else None)
+        archive_path.write_bytes(raw)
         with get_db() as conn:
             dataset = ingest_dataframe(
                 conn,
@@ -1618,12 +1980,19 @@ def commit_dataset(payload: CommitDatasetRequest, user: dict[str, Any] = Depends
                 drop_duplicates=payload.drop_duplicates,
                 skip_invalid_rows=payload.skip_invalid_rows,
                 activate=payload.activate,
+                file_sha256=file_sha256,
+                sheet_name=chosen_sheet,
+                sheet_names=wb_info["sheet_names"],
+                original_file_path=str(archive_path),
+                provenance="school_upload",
+                allow_duplicate_file=payload.allow_duplicate_file,
             )
             conn.execute("DELETE FROM staged_uploads WHERE upload_id = ?", (payload.upload_id,))
+            log_audit(conn, user["email"], user["role"], "commit_dataset", "dataset", dataset["id"], f"{meta['file_name']} ({dataset['row_count']} rows)")
     except ValueError as exc:
+        archive_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc))
 
-    # Clean up staged file
     try:
         Path(meta["file_path"]).unlink(missing_ok=True)
     except Exception:
@@ -1641,51 +2010,148 @@ def activate_dataset(dataset_id: int, user: dict[str, Any] = Depends(require_adm
         conn.execute("UPDATE datasets SET is_active = 0")
         conn.execute("UPDATE datasets SET is_active = 1 WHERE id = ?", (dataset_id,))
         updated = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+        log_audit(conn, user["email"], user["role"], "activate_dataset", "dataset", dataset_id, updated["name"])
     clear_intelligence_cache()
     return {"dataset": serialize_dataset(updated)}
-
-
-@app.post("/api/admin/reset-demo")
-def reset_demo_environment(user: dict[str, Any] = Depends(require_admin)):
-    """Restore the built-in demonstration dataset to clean presentation state.
-
-    Preserves custom uploaded datasets and custom user accounts.
-    """
-    with get_db() as conn:
-        demo_row = conn.execute("SELECT id FROM datasets WHERE source_type = 'demo' LIMIT 1").fetchone()
-        if demo_row:
-            conn.execute("DELETE FROM datasets WHERE id = ?", (demo_row[0],))
-        conn.execute("UPDATE datasets SET is_active = 0")
-        new_id = seed_demo_dataset(conn)
-        conn.execute("UPDATE datasets SET is_active = 1 WHERE id = ?", (new_id,))
-        demo_ds = conn.execute("SELECT * FROM datasets WHERE id = ?", (new_id,)).fetchone()
-    clear_intelligence_cache()
-    return {
-        "reset": True,
-        "dataset": serialize_dataset(demo_ds),
-        "message": "Demonstration dataset reset to clean hackathon state. Uploaded datasets and custom accounts were preserved.",
-    }
 
 
 @app.delete("/api/datasets/{dataset_id}")
 def delete_dataset(dataset_id: int, user: dict[str, Any] = Depends(require_admin)):
     with get_db() as conn:
-        total = conn.execute("SELECT COUNT(*) FROM datasets").fetchone()[0]
-        if total <= 1:
-            raise HTTPException(status_code=400, detail="Cannot delete the only remaining dataset.")
         row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Dataset not found.")
-        if row["source_type"] == "demo":
-            raise HTTPException(status_code=400, detail="The built-in demo dataset cannot be deleted.")
         was_active = bool(row["is_active"])
+        arch_path = row["original_file_path"] if "original_file_path" in row.keys() else ""
         conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+        log_audit(conn, user["email"], user["role"], "delete_dataset", "dataset", dataset_id, row["name"])
         if was_active:
             fallback = conn.execute("SELECT id FROM datasets ORDER BY id DESC LIMIT 1").fetchone()
             if fallback:
                 conn.execute("UPDATE datasets SET is_active = 1 WHERE id = ?", (fallback[0],))
+    if arch_path:
+        try:
+            Path(arch_path).unlink(missing_ok=True)
+        except Exception:
+            pass
     clear_intelligence_cache()
     return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Controlled OULAD External Dataset & ML Model Registry (Admin)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ml/registry")
+def ml_model_registry(user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        return list_model_registry(conn)
+
+
+@app.post("/api/ml/oulad/upload")
+async def upload_oulad_files(
+    files: list[UploadFile] = File(...),
+    user: dict[str, Any] = Depends(require_admin),
+):
+    """Receive downloaded official OULAD CSV files (or a single ZIP) safely into data/oulad/."""
+    OULAD_DIR.mkdir(parents=True, exist_ok=True)
+    saved: list[str] = []
+    allowed_names = {k.lower(): k for k in REQUIRED_OULAD_FILES.keys()}
+
+    for up in files:
+        fname = Path(up.filename or "").name
+        raw = await up.read()
+        if len(raw) > 150 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail=f"File '{fname}' exceeds 150 MB limit.")
+        if fname.lower().endswith(".zip"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    for member in zf.namelist():
+                        base = Path(member).name
+                        if base.lower() in allowed_names:
+                            dest = OULAD_DIR / allowed_names[base.lower()]
+                            with zf.open(member) as src, dest.open("wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                            saved.append(allowed_names[base.lower()])
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid ZIP archive: {exc}")
+        elif fname.lower() in allowed_names:
+            dest = OULAD_DIR / allowed_names[fname.lower()]
+            dest.write_bytes(raw)
+            saved.append(allowed_names[fname.lower()])
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unexpected file '{fname}'. Expected official OULAD CSV files: {', '.join(REQUIRED_OULAD_FILES.keys())}",
+            )
+
+    status = validate_oulad_directory(OULAD_DIR)
+    with get_db() as conn:
+        log_audit(conn, user["email"], user["role"], "upload_oulad_files", "external_dataset", "oulad", f"Saved: {', '.join(sorted(set(saved)))}")
+    return {"saved": sorted(set(saved)), "status": status}
+
+
+@app.post("/api/ml/oulad/train")
+def trigger_oulad_training(
+    cutoff_day: int = Query(120, ge=30, le=270),
+    user: dict[str, Any] = Depends(require_admin),
+):
+    """Run controlled OULAD ML training (Logistic Regression, Random Forest, KNN)."""
+    try:
+        with get_db() as conn:
+            res = train_oulad_models(conn, folder=OULAD_DIR, trained_by=user["name"], cutoff_day=cutoff_day)
+            log_audit(conn, user["email"], user["role"], "train_oulad_models", "model_registry", res["version"], f"Best: {res['best_model_key']}")
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class OuladPredictRequest(BaseModel):
+    model_id: int | None = None
+    num_of_prev_attempts: float = 0.0
+    studied_credits: float = 60.0
+    early_assessment_avg: float = 65.0
+    early_assessment_min: float = 55.0
+    early_assessment_count: float = 2.0
+    early_weighted_score: float = 15.0
+    avg_submission_delay: float = 0.0
+    early_vle_total_clicks: float = 350.0
+    early_vle_active_days: float = 20.0
+    early_vle_unique_resources: float = 18.0
+    registered_early_days: float = 30.0
+    imd_band_num: float = 4.0
+    edu_level_num: float = 2.0
+
+
+@app.post("/api/ml/oulad/predict")
+def run_oulad_prediction(payload: OuladPredictRequest, user: dict[str, Any] = Depends(require_admin)):
+    """Run live risk inference on a real saved OULAD model artifact (separate from school sheets)."""
+    features = payload.model_dump(exclude={"model_id"})
+    try:
+        with get_db() as conn:
+            return predict_oulad_profile(conn, features, model_id=payload.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/ml/models/{model_id}/activate")
+def activate_ml_model(model_id: int, user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM model_registry WHERE id = ?", (model_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Model not found.")
+        conn.execute("UPDATE model_registry SET is_active = 0 WHERE source_dataset = ?", (row["source_dataset"],))
+        conn.execute("UPDATE model_registry SET is_active = 1 WHERE id = ?", (model_id,))
+        log_audit(conn, user["email"], user["role"], "activate_ml_model", "model_registry", model_id, row["model_key"])
+    return {"activated": True, "model_id": model_id}
+
+
+@app.get("/api/admin/audit-logs")
+def get_audit_logs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0])
+        rows = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+    return {"total": total, "logs": [dict(r) for r in rows]}
 
 
 # ---------------------------------------------------------------------------
@@ -1696,7 +2162,103 @@ def delete_dataset(dataset_id: int, user: dict[str, Any] = Depends(require_admin
 def list_users(user: dict[str, Any] = Depends(require_admin)):
     with get_db() as conn:
         rows = conn.execute("SELECT * FROM users ORDER BY role, name").fetchall()
-    return {"users": [serialize_user(r) for r in rows]}
+        counts = dict(
+            conn.execute(
+                "SELECT teacher_user_id, COUNT(*) FROM teacher_student_assignments GROUP BY teacher_user_id"
+            ).fetchall()
+        )
+    users_out = []
+    for r in rows:
+        u = serialize_user(r)
+        u["assigned_student_count"] = int(counts.get(u["id"], 0))
+        users_out.append(u)
+    return {"users": users_out}
+
+
+class TeacherStudentsAssign(BaseModel):
+    student_ids: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/users/{teacher_id}/students")
+def get_teacher_student_assignments(teacher_id: int, user: dict[str, Any] = Depends(require_admin)):
+    with get_db() as conn:
+        trow = conn.execute("SELECT id, name, email, role FROM users WHERE id = ?", (teacher_id,)).fetchone()
+        if not trow:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if trow["role"] != "teacher":
+            raise HTTPException(status_code=400, detail="Student assignments apply only to Teacher accounts.")
+        assigned = {
+            str(r[0]) for r in conn.execute(
+                "SELECT student_id FROM teacher_student_assignments WHERE teacher_user_id = ?",
+                (teacher_id,),
+            ).fetchall()
+        }
+        ds = get_active_dataset(conn)
+        students = []
+        if ds:
+            rows = conn.execute(
+                """
+                SELECT student_id,
+                       MAX(COALESCE(student_name, '')) AS student_name,
+                       MAX(COALESCE(grade, '')) AS grade,
+                       MAX(COALESCE(section, '')) AS section,
+                       GROUP_CONCAT(DISTINCT subject) AS subjects,
+                       ROUND(AVG(percentage), 1) AS avg_score,
+                       COUNT(*) AS records
+                FROM assessments
+                WHERE dataset_id = ? AND student_id IS NOT NULL AND TRIM(student_id) != ''
+                GROUP BY student_id
+                ORDER BY student_id
+                """,
+                (ds["id"],),
+            ).fetchall()
+            for r in rows:
+                sid = str(r["student_id"])
+                students.append({
+                    "student_id": sid,
+                    "student_name": r["student_name"] or "",
+                    "grade": r["grade"] or "",
+                    "section": r["section"] or "",
+                    "subjects": r["subjects"] or "",
+                    "avg_score": r["avg_score"],
+                    "records": int(r["records"]),
+                    "assigned": sid in assigned,
+                })
+    return {
+        "teacher": dict(trow),
+        "dataset_name": ds["name"] if ds else None,
+        "assigned_count": len(assigned),
+        "assigned_ids": sorted(assigned),
+        "students": students,
+    }
+
+
+@app.put("/api/users/{teacher_id}/students")
+def save_teacher_student_assignments(
+    teacher_id: int,
+    payload: TeacherStudentsAssign,
+    user: dict[str, Any] = Depends(require_admin),
+):
+    clean_ids = sorted({str(s).strip() for s in payload.student_ids if str(s).strip()})
+    now = utc_now()
+    with get_db() as conn:
+        trow = conn.execute("SELECT id, name, email, role FROM users WHERE id = ?", (teacher_id,)).fetchone()
+        if not trow:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if trow["role"] != "teacher":
+            raise HTTPException(status_code=400, detail="Student assignments apply only to Teacher accounts.")
+        conn.execute("DELETE FROM teacher_student_assignments WHERE teacher_user_id = ?", (teacher_id,))
+        if clean_ids:
+            conn.executemany(
+                """
+                INSERT INTO teacher_student_assignments (teacher_user_id, student_id, assigned_by, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(teacher_id, sid, user["name"], now) for sid in clean_ids],
+            )
+        log_audit(conn, user["email"], user["role"], "assign_teacher_students", "user", teacher_id, f"{len(clean_ids)} students assigned to {trow['email']}")
+    clear_intelligence_cache()
+    return {"saved": True, "teacher_id": teacher_id, "assigned_count": len(clean_ids), "student_ids": clean_ids}
 
 
 @app.post("/api/users")
@@ -1768,12 +2330,11 @@ def delete_user(user_id: int, user: dict[str, Any] = Depends(require_admin)):
     if user_id == user["id"]:
         raise HTTPException(status_code=400, detail="You cannot delete your own active account.")
     with get_db() as conn:
-        row = conn.execute("SELECT is_demo FROM users WHERE id = ?", (user_id,)).fetchone()
+        row = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="User not found.")
-        if row["is_demo"]:
-            raise HTTPException(status_code=400, detail="Built-in demo accounts cannot be deleted.")
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        log_audit(conn, user["email"], user["role"], "delete_user", "user", user_id, row["email"])
     return {"deleted": True}
 
 
@@ -1786,7 +2347,7 @@ def export_risk_report(user: dict[str, Any] = Depends(require_educator)):
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            raise HTTPException(status_code=404, detail="No active dataset.")
+            raise HTTPException(status_code=404, detail="No educational dataset has been uploaded yet.")
         df = load_filtered_df(conn, ds["id"], user=user, respect_teacher_scope=(user["role"] == "teacher"))
         risk = compute_risk_profiles(df, ds["schema_flags"])
 
@@ -1891,7 +2452,25 @@ def classes_overview(
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            raise HTTPException(status_code=404, detail="No active dataset.")
+            return {
+                "empty": True,
+                "no_dataset": True,
+                "message": "No educational dataset has been uploaded yet. Upload an Excel or CSV file to begin analysis.",
+                "catalog": {
+                    "required_class": "Class 10",
+                    "required_sections": ["10-A", "10-B", "10-C", "10-D"],
+                    "section_cards": [{"section": s, "class_name": "Class 10", "available": False, "record_count": 0, "student_count": 0, "avg_score": None} for s in ("10-A", "10-B", "10-C", "10-D")],
+                    "has_class_10": False,
+                    "has_section_column": False,
+                    "available_grades": [],
+                    "available_sections": [],
+                    "available_subjects": [],
+                },
+                "subjects": [],
+                "topics": [],
+                "students": [],
+                "summary": None,
+            }
         return compute_class_management_view(
             conn, ds, user, filters=filters, proficiency_threshold=proficiency_threshold
         )
@@ -1922,7 +2501,21 @@ def consolidated_overall_analysis(
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            raise HTTPException(status_code=404, detail="No active dataset.")
+            return {
+                "empty": True,
+                "no_dataset": True,
+                "message": "No educational dataset has been uploaded yet. Upload an Excel or CSV file to begin analysis.",
+                "catalog": {
+                    "required_class": "Class 10",
+                    "required_sections": ["10-A", "10-B", "10-C", "10-D"],
+                    "section_cards": [{"section": s, "class_name": "Class 10", "available": False, "record_count": 0, "student_count": 0, "avg_score": None} for s in ("10-A", "10-B", "10-C", "10-D")],
+                    "has_class_10": False,
+                    "has_section_column": False,
+                    "available_grades": [],
+                    "available_sections": [],
+                    "available_subjects": [],
+                },
+            }
         return compute_overall_analysis(
             conn,
             ds,
@@ -1961,7 +2554,7 @@ def teacher_learning_groups(
     with get_db() as conn:
         ds = get_active_dataset(conn)
         if not ds:
-            raise HTTPException(status_code=404, detail="No active dataset.")
+            return {"entity_mode": "student", "groups": [], "total_groups": 0, "total_flagged_learners": 0, "no_dataset": True}
         df = load_filtered_df(
             conn,
             ds["id"],

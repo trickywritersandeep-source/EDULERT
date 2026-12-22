@@ -203,7 +203,7 @@ def answer_question(
         f"Grades: {', '.join(user.get('grades') or ['All'])}, "
         f"Subjects: {', '.join(user.get('subjects') or ['All'])}"
     )
-    demo_prefix = "> **Data Source:** Demonstration dataset (`DEMO DATA`)\n\n" if is_demo else f"> **Data Source:** Uploaded dataset (`{dataset['name']}`)\n\n"
+    demo_prefix = f"> **Data Source:** Legacy Dataset (`{dataset['name']}`)\n\n" if is_demo else f"> **Data Source:** Uploaded dataset (`{dataset['name']}`)\n\n"
 
     evidence_types: list[str] = ["Actual Data"]
     sources: list[str] = [f"Active Dataset: {dataset['name']} ({scope_label})"]

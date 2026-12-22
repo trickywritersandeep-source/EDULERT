@@ -216,7 +216,6 @@ const TeacherViews = (() => {
           <div class="muted" style="font-size:11.5px;margin-top:10px;">
             ${UI.esc(data.data_completeness?.note || "Missing fields are reported honestly and never invented.")}
           </div>
-          <button type="button" class="btn btn-soft btn-sm btn-block mt-12" onclick="App.openCaseStudyModal()">See 100-Student Walkthrough</button>
         </div>
       </div>
     `;

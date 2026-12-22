@@ -1,0 +1,171 @@
+{
+  "external_dataset_id": 1,
+  "version": "v20261222_32593",
+  "source_url": "https://analyse.kmi.open.ac.uk/open_dataset",
+  "kaggle_url": "https://www.kaggle.com/datasets/anlgrbz/student-demographics-online-education-dataoulad",
+  "license": "CC BY 4.0 \u2014 The Open University",
+  "domain_note": "OULAD represents UK online higher education (Open University courses). It is used strictly for ML experimentation and benchmarking \u2014 NOT validated for Indian K-12 / school students unless independently re-validated on compatible local data.",
+  "target_definition": "at_risk = 1 when final_result in ('Fail', 'Withdrawn'); features strictly <= day 120 (Final Exams & date_unregistration excluded)",
+  "split": {
+    "method": "student_id grouped random split (seed=42, zero student overlap)",
+    "train_students": 20149,
+    "val_students": 4317,
+    "test_students": 4319,
+    "train_rows": 22866,
+    "val_rows": 4874,
+    "test_rows": 4853
+  },
+  "train_medians": {
+    "num_of_prev_attempts": 0.0,
+    "studied_credits": 60.0,
+    "early_assessment_avg": 76.6,
+    "early_assessment_min": 67.0,
+    "early_assessment_count": 3.0,
+    "early_weighted_score": 20.9,
+    "avg_submission_delay": 0.0,
+    "early_vle_total_clicks": 394.0,
+    "early_vle_active_days": 26.0,
+    "early_vle_unique_resources": 33.0,
+    "registered_early_days": 57.0,
+    "imd_band_num": 4.0,
+    "edu_level_num": 2.0
+  },
+  "row_summary": {
+    "studentInfo_rows": 32593,
+    "studentAssessment_rows": 173912,
+    "assessments_rows": 206,
+    "early_assessments_included": 76,
+    "vle_rows": 6364,
+    "studentVle_total_rows": 10655280,
+    "studentVle_early_rows": 6553906,
+    "courses_rows": 22,
+    "registration_rows": 32593,
+    "unique_students": 28785,
+    "cutoff_day": 120,
+    "feature_rows": 32593,
+    "at_risk_count": 17208,
+    "not_at_risk_count": 15385,
+    "at_risk_rate_pct": 52.8
+  },
+  "checksums": {
+    "studentInfo.csv": "7e6f3e474a5eee00639d2a414a6c7e928745823c2d2c2563ca1780145f99b0d6",
+    "studentAssessment.csv": "fd5320786328d05af841ee7dd4b5871b9dada3b9fe9d6a3642b2f42635510a6e",
+    "assessments.csv": "8cc738fb88ad760571d6f2a23059bfee0ffcae3bcd830514c9cbd5c6d5a046f1",
+    "studentVle.csv": "52668253d876c5becbcb72185977152700cecab2942aca807fecc3dd54b937f0",
+    "vle.csv": "d1b28303dea802ad87b4484e1196e878e06824850b9a4fe8aa34693439fe87e9",
+    "courses.csv": "4f16eee7454b15e109b0a21a0e43be820e6846ed6f9301bb7feb5ab5ad737a75",
+    "studentRegistration.csv": "0d32676285372aaf2e7a80304e5b274b4fba24313e2ca4c04317225e1ec90170"
+  },
+  "best_model_key": "oulad_random_forest_v20261222_32593",
+  "models": [
+    {
+      "model_key": "oulad_logistic_regression_v20261222_32593",
+      "algorithm": "logistic_regression",
+      "label": "Logistic Regression",
+      "version": "v20261222_32593",
+      "validation": {
+        "accuracy": 0.7991,
+        "precision": 0.8175,
+        "recall": 0.7961,
+        "f1": 0.8066,
+        "roc_auc": 0.8827,
+        "confusion_matrix": {
+          "tn": 1853,
+          "fp": 456,
+          "fn": 523,
+          "tp": 2042
+        },
+        "threshold": 0.5,
+        "support": 4874
+      },
+      "test": {
+        "accuracy": 0.8055,
+        "precision": 0.8269,
+        "recall": 0.7991,
+        "f1": 0.8128,
+        "roc_auc": 0.8929,
+        "confusion_matrix": {
+          "tn": 1860,
+          "fp": 429,
+          "fn": 515,
+          "tp": 2049
+        },
+        "threshold": 0.5,
+        "support": 4853
+      }
+    },
+    {
+      "model_key": "oulad_random_forest_v20261222_32593",
+      "algorithm": "random_forest",
+      "label": "Random Forest",
+      "version": "v20261222_32593",
+      "validation": {
+        "accuracy": 0.8414,
+        "precision": 0.8899,
+        "recall": 0.7973,
+        "f1": 0.841,
+        "roc_auc": 0.9162,
+        "confusion_matrix": {
+          "tn": 2056,
+          "fp": 253,
+          "fn": 520,
+          "tp": 2045
+        },
+        "threshold": 0.5,
+        "support": 4874
+      },
+      "test": {
+        "accuracy": 0.8483,
+        "precision": 0.9041,
+        "recall": 0.7976,
+        "f1": 0.8475,
+        "roc_auc": 0.9222,
+        "confusion_matrix": {
+          "tn": 2072,
+          "fp": 217,
+          "fn": 519,
+          "tp": 2045
+        },
+        "threshold": 0.5,
+        "support": 4853
+      }
+    },
+    {
+      "model_key": "oulad_knn_v20261222_32593",
+      "algorithm": "knn",
+      "label": "K-Nearest Neighbors (k=11)",
+      "version": "v20261222_32593",
+      "validation": {
+        "accuracy": 0.8223,
+        "precision": 0.8626,
+        "recall": 0.7879,
+        "f1": 0.8236,
+        "roc_auc": 0.8973,
+        "confusion_matrix": {
+          "tn": 1987,
+          "fp": 322,
+          "fn": 544,
+          "tp": 2021
+        },
+        "threshold": 0.5,
+        "support": 4874
+      },
+      "test": {
+        "accuracy": 0.8337,
+        "precision": 0.8753,
+        "recall": 0.7991,
+        "f1": 0.8355,
+        "roc_auc": 0.9047,
+        "confusion_matrix": {
+          "tn": 1997,
+          "fp": 292,
+          "fn": 515,
+          "tp": 2049
+        },
+        "threshold": 0.5,
+        "support": 4853
+      }
+    }
+  ],
+  "trained_at": "2026-12-22 13:55:40"
+}

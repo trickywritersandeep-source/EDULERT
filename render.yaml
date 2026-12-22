@@ -6,11 +6,18 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      - key: EDULERT_DATA_DIR
+        value: /data
       - key: EDULERT_DB_PATH
         value: /data/edulert.db
+      - key: EDULERT_TRUST_PROXY
+        value: "true"
+      - key: EDULERT_MAX_FAILED_LOGINS
+        value: "8"
+      # Replace with your actual deployed HTTPS origin before going live
       - key: EDULERT_ALLOWED_ORIGINS
-        value: https://edulert.onrender.com
+        value: https://your-production-domain.example.com
     disk:
       name: edulert-data
       mountPath: /data
-      sizeGB: 1
+      sizeGB: 2

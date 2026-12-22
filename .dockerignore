@@ -10,6 +10,8 @@ __pycache__
 *.db-shm
 uploads/*
 backups
+data
+logs
 .vscode
 .idea
 *.log
