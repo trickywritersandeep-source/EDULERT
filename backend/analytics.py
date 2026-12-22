@@ -52,6 +52,26 @@ SYNONYMS: dict[str, list[str]] = {
 
 ACTIVITY_BANK: dict[str, dict[str, list[str]]] = {
     "Mathematics": {
+        "Differentiation": [
+            "Chain Rule peel-the-layers workshop: color-code outer vs inner functions",
+            "Error-analysis clinic: spot missing inner derivative & sign mistakes",
+            "Scaffolded 10-question derivative ladder (power -> product -> chain rule)",
+        ],
+        "Integration": [
+            "Substitution-variable matching warm-up before computing integrals",
+            "Reverse-differentiation check habit: verify every integral by differentiating back",
+            "Visual area-under-the-curve sketches linking definite integrals to intuition",
+        ],
+        "Matrices": [
+            "Row-by-column dot-product visual grid template for multiplication",
+            "Dimension compatibility quick-check game before solving",
+            "Real-world table-to-matrix encoding mini-task with peer review",
+        ],
+        "Vectors": [
+            "Head-to-tail arrow drawing lab for vector addition and subtraction",
+            "Component-splitting checklist (i, j) before magnitude & dot-product problems",
+            "Geometry-meets-physics mini scenarios connecting vectors to displacement",
+        ],
         "Fractions & Decimals": [
             "Visual fraction-strip & number-line matching warm-up (15 mins)",
             "Real-world recipe/measurement conversion mini-lab",

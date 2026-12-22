@@ -105,7 +105,28 @@ SCHOOL_OFFSET = {
 
 
 def ensure_demo_student(conn: sqlite3.Connection) -> None:
-    """Idempotently ensure the demo Student Portal account exists."""
+    """Idempotently ensure the demo Student Portal account and teacher Class 10 scope exist."""
+    # Ensure teacher@edulert.demo can view Class 10 + Computer Science in demo mode
+    t_row = conn.execute(
+        "SELECT id, grades_json, subjects_json FROM users WHERE LOWER(email) = ?",
+        ("teacher@edulert.demo",),
+    ).fetchone()
+    if t_row:
+        grades = json.loads(t_row["grades_json"] or "[]")
+        subjects = json.loads(t_row["subjects_json"] or "[]")
+        changed = False
+        if "Class 10" not in grades:
+            grades.append("Class 10")
+            changed = True
+        if "Computer Science" not in subjects:
+            subjects.append("Computer Science")
+            changed = True
+        if changed:
+            conn.execute(
+                "UPDATE users SET grades_json = ?, subjects_json = ? WHERE id = ?",
+                (json.dumps(grades), json.dumps(subjects), t_row["id"]),
+            )
+
     row = conn.execute(
         "SELECT id FROM users WHERE LOWER(email) = ?",
         ("student@edulert.demo",),
@@ -192,11 +213,201 @@ def seed_demo_users(conn: sqlite3.Connection) -> None:
     ensure_demo_student(conn)
 
 
+def ensure_class10_demo_data(conn: sqlite3.Connection) -> None:
+    """Idempotently enrich the built-in DEMO dataset with Class 10 (10-A..10-D),
+    8 consecutive weekly assessments, PPT-aligned Math topics (Differentiation,
+    Integration, Matrices, Vectors), section labels on existing grades, and
+    matching Class 10 interventions / remarks / faculty training alert.
+
+    All rows remain inside the dataset with source_type='demo' (DEMO DATA badge).
+    """
+    ds_row = conn.execute(
+        "SELECT id, schema_flags_json, column_mapping_json FROM datasets WHERE source_type = 'demo' ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    if not ds_row:
+        return
+    dataset_id = int(ds_row["id"])
+    now = utc_now()
+
+    # 1. Backfill clean section codes on existing Grade 6-9 demo rows missing section
+    null_sec = conn.execute(
+        "SELECT COUNT(*) FROM assessments WHERE dataset_id = ? AND grade != 'Class 10' AND (section IS NULL OR section = '')",
+        (dataset_id,),
+    ).fetchone()[0]
+    if null_sec > 0:
+        conn.execute(
+            """
+            UPDATE assessments
+            SET section = CASE
+                WHEN grade = 'Grade 6' THEN CASE WHEN (CAST(SUBSTR(COALESCE(student_id,'0'), 5) AS INTEGER) % 2) = 0 THEN '6-B' ELSE '6-A' END
+                WHEN grade = 'Grade 7' THEN CASE WHEN (CAST(SUBSTR(COALESCE(student_id,'0'), 5) AS INTEGER) % 2) = 0 THEN '7-B' ELSE '7-A' END
+                WHEN grade = 'Grade 8' THEN CASE WHEN (CAST(SUBSTR(COALESCE(student_id,'0'), 5) AS INTEGER) % 2) = 0 THEN '8-B' ELSE '8-A' END
+                WHEN grade = 'Grade 9' THEN CASE WHEN (CAST(SUBSTR(COALESCE(student_id,'0'), 5) AS INTEGER) % 2) = 0 THEN '9-B' ELSE '9-A' END
+                ELSE 'A'
+            END
+            WHERE dataset_id = ? AND grade != 'Class 10' AND (section IS NULL OR section = '')
+            """,
+            (dataset_id,),
+        )
+
+    # 2. Seed Class 10 (10-A, 10-B, 10-C, 10-D) if absent
+    c10_exists = conn.execute(
+        "SELECT COUNT(*) FROM assessments WHERE dataset_id = ? AND grade = 'Class 10'",
+        (dataset_id,),
+    ).fetchone()[0]
+    if c10_exists == 0:
+        rng = np.random.default_rng(2026)
+        weeks = [
+            ("Week 1 Quiz", "2026-10-30", "2026-27", 0),
+            ("Week 2 Quiz", "2026-11-06", "2026-27", 1),
+            ("Week 3 Check", "2026-11-13", "2026-27", 2),
+            ("Week 4 Quiz", "2026-11-20", "2026-27", 3),
+            ("Week 5 Test", "2026-11-27", "2026-27", 4),
+            ("Week 6 Check", "2026-12-04", "2026-27", 5),
+            ("Week 7 Quiz", "2026-12-11", "2026-27", 6),
+            ("Week 8 Review", "2026-12-18", "2026-27", 7),
+        ]
+        c10_subjects: dict[str, list[str]] = {
+            "Mathematics": ["Differentiation", "Integration", "Matrices", "Vectors"],
+            "Science": ["Chemical Reactions", "Electricity & Circuits", "Force & Motion", "Cell Biology"],
+            "English": ["Reading Comprehension", "Grammar & Syntax", "Essay Structure", "Vocabulary Usage"],
+            "Computer Science": ["Algorithms & Loops", "Logical Reasoning", "Spreadsheets & Data", "Digital Citizenship"],
+        }
+        section_profiles = {
+            "10-A": {"base": 71.0, "slope": 1.0, "school_id": "SCH-101", "school_name": "Maplewood Public School", "region": "North Valley"},
+            "10-B": {"base": 52.0, "slope": -1.4, "school_id": "SCH-101", "school_name": "Maplewood Public School", "region": "North Valley"},
+            "10-C": {"base": 64.0, "slope": 0.4, "school_id": "SCH-101", "school_name": "Maplewood Public School", "region": "North Valley"},
+            "10-D": {"base": 79.0, "slope": 1.3, "school_id": "SCH-101", "school_name": "Maplewood Public School", "region": "North Valley"},
+        }
+        # Deliberate topic gaps matching Slide 5 storytelling
+        topic_offsets: dict[tuple[str, str, str], float] = {
+            ("10-B", "Mathematics", "Differentiation"): -22.0,
+            ("10-B", "Mathematics", "Integration"): -12.0,
+            ("10-B", "Science", "Chemical Reactions"): -18.0,
+            ("10-A", "Mathematics", "Integration"): -11.0,
+            ("10-A", "Mathematics", "Differentiation"): -6.0,
+            ("10-C", "Science", "Electricity & Circuits"): -13.0,
+            ("10-C", "English", "Essay Structure"): -10.0,
+            ("10-D", "Computer Science", "Algorithms & Loops"): -7.0,
+        }
+        genders = ["Female", "Male", "Non-Binary"]
+        gender_weights = [0.49, 0.47, 0.04]
+        rows_to_insert: list[tuple[Any, ...]] = []
+
+        for sec, prof in section_profiles.items():
+            for idx in range(1, 13):
+                stu_id = f"STU-{sec.replace('-', '')}-{idx:02d}"
+                gender = str(rng.choice(genders, p=gender_weights))
+                # Create clear individual spread: some struggling, some improving, some strong
+                ability = float(rng.normal(0.0, 9.5))
+                if idx <= 3 and sec == "10-B":
+                    ability -= 11.0
+                elif idx >= 10:
+                    ability += 8.0
+                stu_slope = prof["slope"] + float(rng.normal(0.0, 0.9))
+                if idx in (2, 5) and sec == "10-B":
+                    stu_slope = -2.4  # clearly declining early-warning examples
+                elif idx in (1, 4) and sec == "10-A":
+                    stu_slope = 2.1   # improving examples
+
+                for subj, topic_list in c10_subjects.items():
+                    subj_off = float(rng.normal(0.0, 4.0))
+                    for wk_name, wk_date, acad_yr, w_idx in weeks:
+                        # Rotate across all 4 topics cleanly (each topic tested twice across 8 weeks)
+                        topic = topic_list[w_idx % len(topic_list)]
+                        t_off = topic_offsets.get((sec, subj, topic), 0.0)
+                        noise = float(rng.normal(0.0, 4.2))
+                        pct = round(max(14.0, min(98.0, prof["base"] + ability + subj_off + t_off + stu_slope * w_idx + noise)), 1)
+                        max_marks = 50.0
+                        marks_obt = round((pct / 100.0) * max_marks, 1)
+                        row_hash = hashlib.md5(
+                            f"{stu_id}|Class 10|{sec}|{prof['school_id']}|{subj}|{topic}|{wk_name}|{wk_date}|{marks_obt}".encode()
+                        ).hexdigest()
+                        rows_to_insert.append((
+                            dataset_id, stu_id, "Class 10", sec,
+                            prof["school_id"], prof["school_name"], prof["region"],
+                            subj, topic, wk_name, wk_date, acad_yr,
+                            marks_obt, max_marks, pct, gender, row_hash,
+                        ))
+
+        conn.executemany(
+            """
+            INSERT INTO assessments (
+                dataset_id, student_id, grade, section, school_id, school_name, region,
+                subject, topic, assessment_name, assessment_date, academic_year,
+                marks_obtained, max_marks, percentage, gender, row_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+        )
+
+        # Seed Class 10 interventions (completed before/after + active + planned)
+        c10_interventions = [
+            ("student", "STU-10B-01", "STU-10B-01", "Class 10", "SCH-101", "North Valley", "Mathematics", "Differentiation", "Chain Rule Step-by-Step Clinic", "Small-Group Coaching", "completed", 32.0, 56.0, "2026-12-18", "Week 8 Review", "Observed +24 pt lift after worked-example coaching."),
+            ("student", "STU-10B-02", "STU-10B-02", "Class 10", "SCH-101", "North Valley", "Mathematics", "Differentiation", "Solved Derivative Practice Pack", "Targeted Tutoring", "in_progress", 28.0, None, None, None, "Scheduled for 3 guided sessions before unit exam."),
+            ("class", "Class 10 · 10-B Group", None, "Class 10", "SCH-101", "North Valley", "Science", "Chemical Reactions", "Balancing Equations Lab Reset", "Guided Re-teaching", "completed", 41.5, 62.0, "2026-12-11", "Week 7 Quiz", "Color-coded atom-counting cards improved group scores."),
+            ("student", "STU-10A-03", "STU-10A-03", "Class 10", "SCH-101", "North Valley", "Mathematics", "Integration", "Integration Substitution Drill", "Practice Sheet", "planned", 49.0, None, None, None, "Targeted practice assigned for next week."),
+        ]
+        for row in c10_interventions:
+            conn.execute(
+                """
+                INSERT INTO interventions (
+                    dataset_id, target_type, target_label, student_id, grade, school_id, region,
+                    subject, topic, activity_title, strategy_type, description,
+                    assigned_by, assigned_email, status, baseline_score, followup_score,
+                    followup_date, followup_assessment_name, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Ms. Priya Sharma', 'teacher@edulert.demo', ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (dataset_id, *row[:10], f"Class 10 support plan for {row[7]}.", *row[10:], now, now),
+            )
+
+        # Seed Class 10 teacher remarks
+        c10_remarks = [
+            ("STU-10B-01", "Class 10", "SCH-101", "Mathematics", "Differentiation", "STU-10B-01", "Improvement", "Responded well to step-by-step Chain Rule breakdown; now checking inner derivatives consistently."),
+            ("STU-10B-02", "Class 10", "SCH-101", "Mathematics", "Differentiation", "STU-10B-02", "Early Concern", "Frequent sign errors in composite functions. Recommended 1:1 worked example review."),
+            ("STU-10A-03", "Class 10", "SCH-101", "Mathematics", "Integration", "STU-10A-03", "Observation", "Solid on basic integrals; hesitates when picking substitution variables."),
+        ]
+        for r in c10_remarks:
+            conn.execute(
+                """
+                INSERT INTO teacher_remarks (
+                    dataset_id, student_id, grade, school_id, subject, topic,
+                    target_label, author_name, author_email, tag, remark, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Ms. Priya Sharma', 'teacher@edulert.demo', ?, ?, ?)
+                """,
+                (dataset_id, *r, now),
+            )
+
+        # Seed Class 10-B systemic Faculty Training recommendation
+        conn.execute(
+            """
+            INSERT INTO faculty_training (
+                dataset_id, school_id, school_name, region, grade, subject, topic,
+                struggling_pct, learner_count, avg_score, recommended_module,
+                priority, status, scheduled_date, facilitator, notes, created_at, updated_at
+            ) VALUES (?, 'SCH-101', 'Maplewood Public School', 'North Valley', 'Class 10', 'Mathematics', 'Differentiation', 75.0, 12, 34.5, 'Calculus Concept Sequencing & Chain Rule Workshop (2 hrs)', 'Critical', 'recommended', NULL, 'Senior Math Pedagogy Lead', 'Class 10-B shows systemic difficulty with Differentiation (Chain Rule). Demo support recommendation.', ?, ?)
+            """,
+            (dataset_id, now, now),
+        )
+
+    # 3. Sync dataset row_count, schema_flags (has_section=True), and column_mapping
+    total_rows = conn.execute("SELECT COUNT(*) FROM assessments WHERE dataset_id = ?", (dataset_id,)).fetchone()[0]
+    flags = json.loads(ds_row["schema_flags_json"] or "{}")
+    flags["has_section"] = True
+    mapping = json.loads(ds_row["column_mapping_json"] or "{}")
+    mapping["section"] = "section"
+    conn.execute(
+        "UPDATE datasets SET row_count = ?, schema_flags_json = ?, column_mapping_json = ? WHERE id = ?",
+        (total_rows, json.dumps(flags), json.dumps(mapping), dataset_id),
+    )
+
+
 def seed_demo_dataset(conn: sqlite3.Connection) -> int:
     existing = conn.execute(
         "SELECT id FROM datasets WHERE source_type = 'demo' LIMIT 1"
     ).fetchone()
     if existing:
+        ensure_class10_demo_data(conn)
         return int(existing[0])
 
     rng = np.random.default_rng(42)
@@ -511,6 +722,7 @@ def seed_demo_dataset(conn: sqlite3.Connection) -> int:
         ),
     )
 
+    ensure_class10_demo_data(conn)
     return dataset_id
 
 
@@ -522,6 +734,7 @@ def generate_sample_csv_template() -> str:
         [
             "student_id",
             "grade",
+            "section",
             "school_id",
             "region",
             "subject",
@@ -534,12 +747,12 @@ def generate_sample_csv_template() -> str:
         ]
     )
     sample_rows = [
-        ["STU-1001", "Grade 7", "SCH-101", "North Valley", "Mathematics", "Linear Equations", "Term 1 Test", "2026-07-18", "38", "50", "Female"],
-        ["STU-1001", "Grade 7", "SCH-101", "North Valley", "Mathematics", "Linear Equations", "Term 2 Test", "2026-10-20", "29", "50", "Female"],
-        ["STU-1001", "Grade 7", "SCH-101", "North Valley", "Science", "Force & Motion", "Term 1 Test", "2026-07-22", "41", "50", "Female"],
-        ["STU-1002", "Grade 7", "SCH-101", "North Valley", "Mathematics", "Linear Equations", "Term 1 Test", "2026-07-18", "44", "50", "Male"],
-        ["STU-1002", "Grade 7", "SCH-101", "North Valley", "Mathematics", "Linear Equations", "Term 2 Test", "2026-10-20", "46", "50", "Male"],
-        ["STU-1003", "Grade 8", "SCH-102", "East Ridge", "English", "Essay Structure", "Diagnostic", "2026-08-05", "42", "100", ""],
+        ["STU-10A-01", "Class 10", "10-A", "SCH-101", "North Valley", "Mathematics", "Differentiation", "Week 1 Quiz", "2026-10-30", "38", "50", "Female"],
+        ["STU-10A-01", "Class 10", "10-A", "SCH-101", "North Valley", "Mathematics", "Integration", "Week 2 Quiz", "2026-11-06", "29", "50", "Female"],
+        ["STU-10B-01", "Class 10", "10-B", "SCH-101", "North Valley", "Mathematics", "Differentiation", "Week 1 Quiz", "2026-10-30", "21", "50", "Male"],
+        ["STU-10B-02", "Class 10", "10-B", "SCH-101", "North Valley", "Science", "Chemical Reactions", "Week 2 Quiz", "2026-11-06", "24", "50", "Female"],
+        ["STU-10C-01", "Class 10", "10-C", "SCH-101", "North Valley", "Science", "Electricity & Circuits", "Week 1 Quiz", "2026-10-30", "32", "50", "Male"],
+        ["STU-10D-01", "Class 10", "10-D", "SCH-101", "North Valley", "Computer Science", "Algorithms & Loops", "Week 1 Quiz", "2026-10-30", "41", "50", ""],
     ]
     writer.writerows(sample_rows)
     return output.getvalue()
